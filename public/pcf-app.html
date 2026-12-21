@@ -7,12 +7,12 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
-<script>if(window.pdfjsLib){pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';}</script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="/vendor/chart-4.4.1.umd.js"></script>
+<script src="/vendor/xlsx-0.18.5.full.min.js"></script>
+<script src="/vendor/pdf-3.11.174.min.js"></script>
+<script src="/vendor/mammoth-1.6.0.browser.min.js"></script>
+<script>if(window.pdfjsLib){pdfjsLib.GlobalWorkerOptions.workerSrc='/vendor/pdf.worker-3.11.174.min.js';}</script>
+<script src="/vendor/supabase-js-2.108.2.umd.js"></script>
 <style>
   :root{
     --navy:#15253F;
@@ -842,31 +842,6 @@
 
 <div id="toast" class="toast"></div>
 
-<script>
-/* =========================================================
-   INBUILT SEED DATA — loads shared dataset for everyone
-   ========================================================= */
-(function seedDefaultData(){
-  try {
-    var SEED_VERSION = 'seed-2026-05-20-v1';
-    var SEED_FLAG = 'pcf_seed_version';
-    if (localStorage.getItem(SEED_FLAG) === SEED_VERSION) return;
-    var xhr = new XMLHttpRequest();
-    xhr.open('GET', '/seed-data.json', false); // sync, one-time bootstrap
-    xhr.send(null);
-    if (xhr.status !== 200) { console.warn('[seed] fetch failed', xhr.status); return; }
-    var seed = JSON.parse(xhr.responseText);
-    Object.keys(seed).forEach(function(k){
-      var v = seed[k];
-      localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
-    });
-    localStorage.setItem(SEED_FLAG, SEED_VERSION);
-    console.log('[seed] loaded inbuilt dataset', SEED_VERSION);
-  } catch(err) {
-    console.warn('[seed] failed', err);
-  }
-})();
-</script>
 
 <script>
 /* =========================================================
@@ -2236,7 +2211,7 @@ async function _extractTextFromFile(file){
   const name = (file.name||'').toLowerCase();
   if(name.endsWith('.pdf')){
     const buf = await file.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument({data:buf}).promise;
+    const pdf = await pdfjsLib.getDocument({data:buf, isEvalSupported:false}).promise;
     let text = '';
     const maxPages = Math.min(pdf.numPages, 15);
     for(let i=1;i<=maxPages;i++){
@@ -3246,7 +3221,7 @@ async function handleTermSheet(ev){
     const name = file.name.toLowerCase();
     if(name.endsWith('.pdf')){
       const buf = await file.arrayBuffer();
-      const pdf = await pdfjsLib.getDocument({data:buf}).promise;
+      const pdf = await pdfjsLib.getDocument({data:buf, isEvalSupported:false}).promise;
       for(let i=1;i<=pdf.numPages;i++){
         const page = await pdf.getPage(i);
         const tc = await page.getTextContent();
