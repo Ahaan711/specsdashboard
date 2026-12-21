@@ -865,13 +865,14 @@ let state = {
 };
 let _localRev = +(localStorage.getItem(KEYS.rev) || '0') || 0;
 let _storageWarningShown = false;
-// File bodies (base64 dataUrl) are what fill the ~5 MB browser quota. Once a document has been pushed to the cloud
-// its body is kept in memory only and re-fetched from the cloud on load; documents not yet pushed keep their body
-// locally so nothing is lost if the cloud is unreachable.
+// File bodies (base64 dataUrl) are what fill the ~5 MB browser quota. Documents live in the cloud's Storage bucket
+// (doc.path); a body is only kept locally for a document that has not been uploaded yet, so nothing is lost if the
+// cloud is unreachable.
 function _documentsForLocal(){
   const since = _lastPushedAt();
   return (state.documents||[]).map(d=>{
-    if(!d || !d.dataUrl || _recTime(d) > since) return d;
+    if(!d || !d.dataUrl) return d;
+    if(!d.path && _recTime(d) > since) return d; // not uploaded anywhere yet: keep the body so nothing is lost
     const { dataUrl, ...meta } = d;
     return meta;
   });
@@ -917,7 +918,7 @@ function _newerRecord(a, b){
   const ta = _recTime(a), tb = _recTime(b);
   const win = ta !== tb ? (ta > tb ? a : b) : (a.dataUrl && !b.dataUrl ? a : b.dataUrl && !a.dataUrl ? b : (JSON.stringify(a) >= JSON.stringify(b) ? a : b));
   const lose = win === a ? b : a;
-  return (!win.dataUrl && lose.dataUrl) ? { ...win, dataUrl: lose.dataUrl } : win;
+  return (!win.dataUrl && !win.path && lose.dataUrl) ? { ...win, dataUrl: lose.dataUrl } : win;
 }
 // Merge two arrays of objects by id; prefer the entry with the newer updatedAt.
 // Items without updatedAt are kept (treated as oldest) so local-only entries survive.
@@ -1005,9 +1006,12 @@ function _stateSnapshot(){
            _documentCount: (state.documents||[]).length };
 }
 // Document rows replace the cloud chunks wholesale, so they are only sent when every local document has its body.
-function _docsHaveBodies(){ return (state.documents||[]).every(d=>d && d.dataUrl); }
+function _docsHaveBodies(){ return (state.documents||[]).every(d=>d && (d.dataUrl || d.path)); }
 function _documentRowsSnapshot(){
-  const docs = Array.isArray(state.documents) ? state.documents : [];
+  const docs = (Array.isArray(state.documents) ? state.documents : []).map(d=>{
+    if(d && d.path && d.dataUrl){ const { dataUrl, ...meta } = d; return meta; }
+    return d;
+  });
   const chunks = [];
   let chunk = [];
   let bytes = 2;
@@ -1288,7 +1292,7 @@ const NOT_SYNCED_TEXT = 'Not synced: the cloud is unreachable. Changes are kept 
 // keeps retrying and sends its changes once the cloud is back (PT-05).
 let _firstLoadDone = false;
 async function cloudSyncTick(){
-  if(_firstLoadDone) return cloudHydrate();
+  if(_firstLoadDone){ const r = await cloudHydrate(); if(r) _uploadPendingDocs(); return r; }
   if(_cloudPullInFlight) return false;
   const ok = await cloudHydrate({ force:true });
   if(!ok){ _setSyncBanner(NOT_SYNCED_TEXT); return false; }
@@ -1301,6 +1305,7 @@ async function cloudSyncTick(){
   if(_hasUnsyncedChanges()) await cloudPush();
   else _setSyncBanner('');
   toast('☁️ Live sync enabled');
+  _uploadPendingDocs();
   return true;
 }
 function startCloudResilience(){
@@ -2003,9 +2008,7 @@ async function summarizeRationaleNow(id){
   const out = document.getElementById('leadDetailRatSummary');
   if(out) out.innerHTML = '<span style="color:var(--text-dim)">⏳ Reading document and summarizing…</span>';
   try{
-    if(!doc.dataUrl){ toast('File is not loaded yet — connect to the cloud and try again'); return; }
-    const res = await fetch(doc.dataUrl);
-    const blob = await res.blob();
+    const blob = await _docBlob(doc);
     const file = new File([blob], doc.name, { type: doc.type || blob.type });
     const text = await _extractTextFromFile(file);
     if(!text || text.trim().length<20){ if(out) out.textContent='⚠️ Could not read text from document.'; return; }
@@ -2032,9 +2035,7 @@ async function summarizePreDDNow(id){
   const out = document.getElementById('leadDetailPreDDSummary');
   if(out) out.innerHTML = '<span style="color:var(--text-dim)">⏳ Reading document and summarizing…</span>';
   try{
-    if(!doc.dataUrl){ toast('File is not loaded yet — connect to the cloud and try again'); return; }
-    const res = await fetch(doc.dataUrl);
-    const blob = await res.blob();
+    const blob = await _docBlob(doc);
     const file = new File([blob], doc.name, { type: doc.type || blob.type });
     const text = await _extractTextFromFile(file);
     if(!text || text.trim().length<20){ if(out) out.textContent='⚠️ Could not read text from document.'; return; }
@@ -3400,10 +3401,52 @@ function fmtBytes(n){
   if(n<1024*1024) return (n/1024).toFixed(1)+' KB';
   return (n/1024/1024).toFixed(2)+' MB';
 }
+/* Documents are stored as files in a private Supabase Storage bucket; the synced record only holds metadata + path. */
+const DOCS_BUCKET = 'pcf-documents';
+function _docPath(d){ return 'docs/' + d.id + '/' + String(d.name||'file').replace(/[^a-zA-Z0-9._-]/g,'_'); }
+async function _uploadToStorage(doc, blob){
+  if(!_sb) throw new Error('Cloud not available');
+  const path = doc.path || _docPath(doc);
+  const { error } = await _sb.storage.from(DOCS_BUCKET).upload(path, blob, { upsert:true, contentType: doc.type || blob.type || 'application/octet-stream' });
+  if(error) throw error;
+  return path;
+}
+async function _docBlob(d){
+  if(d.dataUrl){ const r = await fetch(d.dataUrl); return await r.blob(); }
+  if(d.path && _sb){
+    const { data, error } = await _sb.storage.from(DOCS_BUCKET).download(d.path);
+    if(error) throw error;
+    return data;
+  }
+  throw new Error('File is not available yet');
+}
+// Moves documents that still carry their body (older uploads, or ones saved while offline) into Storage. A document
+// only loses its local/JSON body after its upload succeeded, so a failure leaves everything as it was.
+let _migratingDocs = false;
+async function _uploadPendingDocs(){
+  if(!_sb || !_cloudReady || _migratingDocs) return;
+  const pending = (state.documents||[]).filter(d=>d && d.dataUrl && !d.path);
+  if(!pending.length) return;
+  _migratingDocs = true;
+  let moved = 0;
+  try{
+    for(const d of pending){
+      try{
+        const blob = await _docBlob(d);
+        const path = await _uploadToStorage(d, blob);
+        const cur = (state.documents||[]).find(x=>x.id===d.id);
+        if(!cur) continue; // deleted meanwhile
+        cur.path = path; delete cur.dataUrl; touch(cur);
+        moved++;
+        save();
+      }catch(e){ console.warn('[docs] upload failed', d && d.name, e); }
+    }
+  } finally { _migratingDocs = false; }
+  if(moved){ try{ if(document.getElementById('documents')?.classList.contains('active')) renderDocuments(); }catch(_){ } }
+}
 async function saveDocument(file, kind, meta){
   meta = meta || {};
   try{
-    const dataUrl = await fileToDataURL(file);
     const doc = {
       id: uid(),
       name: file.name,
@@ -3412,12 +3455,14 @@ async function saveDocument(file, kind, meta){
       size: file.size || 0,
       uploadedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      dataUrl,
       note: meta.note || '',
       linkedCompany: meta.linkedCompany || '',
       linkedDealId: meta.linkedDealId || '',
       linkedLeadId: meta.linkedLeadId || '',
     };
+    // Upload first; if the cloud is unreachable keep the body locally and let _uploadPendingDocs() move it later.
+    try{ doc.path = await _uploadToStorage(doc, file); }
+    catch(e){ console.warn('[docs] upload deferred', e); delete doc.path; doc.dataUrl = await fileToDataURL(file); }
     state.documents = state.documents || [];
     state.documents.unshift(doc);
     save();
@@ -3474,12 +3519,19 @@ function renderDocuments(){
     </tr>`;
   }).join('');
 }
-function downloadDocument(id){
+async function downloadDocument(id){
   const d = (state.documents||[]).find(x=>x.id===id); if(!d) return;
-  if(!d.dataUrl){ toast('File is not loaded yet — connect to the cloud and try again'); return; }
-  const a = document.createElement('a');
-  a.href = d.dataUrl; a.download = d.name;
-  document.body.appendChild(a); a.click(); a.remove();
+  try{
+    const blob = await _docBlob(d);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = d.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url), 10000);
+  }catch(e){
+    console.warn('[docs] download failed', e);
+    toast('Could not load the file — connect to the cloud and try again');
+  }
 }
 function deleteDocument(id){
   if(!confirm('Delete this document?')) return;
