@@ -890,6 +890,17 @@ let state = {
 };
 let _localRev = +(localStorage.getItem(KEYS.rev) || '0') || 0;
 let _storageWarningShown = false;
+// File bodies (base64 dataUrl) are what fill the ~5 MB browser quota. Once a document has been pushed to the cloud
+// its body is kept in memory only and re-fetched from the cloud on load; documents not yet pushed keep their body
+// locally so nothing is lost if the cloud is unreachable.
+function _documentsForLocal(){
+  const since = _lastPushedAt();
+  return (state.documents||[]).map(d=>{
+    if(!d || !d.dataUrl || _recTime(d) > since) return d;
+    const { dataUrl, ...meta } = d;
+    return meta;
+  });
+}
 function _persistLocalState(){
   try{
     // Small records first and documents last: when storage is full, the documents write is the one that fails,
@@ -902,7 +913,7 @@ function _persistLocalState(){
     localStorage.setItem(KEYS.cashflows, JSON.stringify(state.cashflows));
     localStorage.setItem(KEYS.fund, JSON.stringify(state.fund));
     localStorage.setItem(KEYS.distributions, JSON.stringify(state.distributions));
-    localStorage.setItem(KEYS.documents, JSON.stringify(state.documents));
+    localStorage.setItem(KEYS.documents, JSON.stringify(_documentsForLocal()));
     return true;
   }catch(err){
     console.warn('[storage] local persist failed', err);
@@ -929,8 +940,9 @@ function _recTime(r){ return +new Date(r.updatedAt||r.rejectedAt||r.uploadedAt||
 // Equal timestamps: every client picks the same copy, so they converge instead of each keeping its own (PT-03).
 function _newerRecord(a, b){
   const ta = _recTime(a), tb = _recTime(b);
-  if(ta !== tb) return ta > tb ? a : b;
-  return JSON.stringify(a) >= JSON.stringify(b) ? a : b;
+  const win = ta !== tb ? (ta > tb ? a : b) : (a.dataUrl && !b.dataUrl ? a : b.dataUrl && !a.dataUrl ? b : (JSON.stringify(a) >= JSON.stringify(b) ? a : b));
+  const lose = win === a ? b : a;
+  return (!win.dataUrl && lose.dataUrl) ? { ...win, dataUrl: lose.dataUrl } : win;
 }
 // Merge two arrays of objects by id; prefer the entry with the newer updatedAt.
 // Items without updatedAt are kept (treated as oldest) so local-only entries survive.
@@ -1017,6 +1029,8 @@ function _stateSnapshot(){
            _client: CLIENT_ID, _ts: Date.now(), _rev: _localRev,
            _documentCount: (state.documents||[]).length };
 }
+// Document rows replace the cloud chunks wholesale, so they are only sent when every local document has its body.
+function _docsHaveBodies(){ return (state.documents||[]).every(d=>d && d.dataUrl); }
 function _documentRowsSnapshot(){
   const docs = Array.isArray(state.documents) ? state.documents : [];
   const chunks = [];
@@ -1217,7 +1231,7 @@ function cloudPushDebounced(){
 async function _cloudPushViaRest(){
   const snap = _stateSnapshot();
   const rows = SHARED_KEYS.map(key => ({ key, value: snap, updated_at: new Date().toISOString() }));
-  const docRows = _documentRowsSnapshot();
+  const docRows = _docsHaveBodies() ? _documentRowsSnapshot() : [];
   try{
     await fetch(`${SUPABASE_URL}/rest/v1/shared_state?on_conflict=key`, {
       method:'POST',
@@ -1244,10 +1258,11 @@ async function cloudPush(opts){
   const hash = JSON.stringify([snap._rev, snap.leads, snap.deals, snap.cashflows, snap.fund, snap.distributions, snap.deletedLeadIds, snap._documentCount || 0]);
   if(hash === _lastPushedHash && docsHash === _lastPushedDocsHash) return;
   // SY-8: document rows are large; send them only when the document state changed since the last successful push.
-  const docsChanged = docsHash !== _lastPushedDocsHash;
+  const docsReady = _docsHaveBodies();
+  const docsChanged = docsReady && docsHash !== _lastPushedDocsHash;
   _cloudPushInFlight = true;
   _lastPushedHash = hash;
-  _lastPushedDocsHash = docsHash;
+  if(docsReady) _lastPushedDocsHash = docsHash;
   try{
     const rows = SHARED_KEYS.map(key => ({ key, value: snap, updated_at: new Date().toISOString() }));
     const { error } = await _sb.from('shared_state').upsert(docsChanged ? rows.concat(_documentRowsSnapshot()) : rows);
@@ -2013,6 +2028,7 @@ async function summarizeRationaleNow(id){
   const out = document.getElementById('leadDetailRatSummary');
   if(out) out.innerHTML = '<span style="color:var(--text-dim)">⏳ Reading document and summarizing…</span>';
   try{
+    if(!doc.dataUrl){ toast('File is not loaded yet — connect to the cloud and try again'); return; }
     const res = await fetch(doc.dataUrl);
     const blob = await res.blob();
     const file = new File([blob], doc.name, { type: doc.type || blob.type });
@@ -2041,6 +2057,7 @@ async function summarizePreDDNow(id){
   const out = document.getElementById('leadDetailPreDDSummary');
   if(out) out.innerHTML = '<span style="color:var(--text-dim)">⏳ Reading document and summarizing…</span>';
   try{
+    if(!doc.dataUrl){ toast('File is not loaded yet — connect to the cloud and try again'); return; }
     const res = await fetch(doc.dataUrl);
     const blob = await res.blob();
     const file = new File([blob], doc.name, { type: doc.type || blob.type });
@@ -3484,6 +3501,7 @@ function renderDocuments(){
 }
 function downloadDocument(id){
   const d = (state.documents||[]).find(x=>x.id===id); if(!d) return;
+  if(!d.dataUrl){ toast('File is not loaded yet — connect to the cloud and try again'); return; }
   const a = document.createElement('a');
   a.href = d.dataUrl; a.download = d.name;
   document.body.appendChild(a); a.click(); a.remove();
