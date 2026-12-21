@@ -7,9 +7,9 @@ import {
   Search,
   RefreshCw,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Input } from "@/components/ui/input";
-import { syncAll } from "@/lib/cloud-sync";
+import { startCompaniesRealtime, syncAll } from "@/lib/cloud-sync";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/portfolio")({
@@ -37,6 +37,9 @@ function PortfolioLayout() {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const [query, setQuery] = useState("");
   const [syncing, setSyncing] = useState(false);
+
+  // Instant sync: pick up other laptops' edits as they happen.
+  useEffect(() => startCompaniesRealtime(), []);
 
   const handleSync = async () => {
     setSyncing(true);

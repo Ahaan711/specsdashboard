@@ -94,6 +94,17 @@ function CompanyDetail() {
     else setCompany(c);
   }, [companyId]);
 
+  // Another laptop changed this company (or deleted it): show the new version.
+  useEffect(() => {
+    const onChanged = () => {
+      const c = getCompany(companyId);
+      if (!c) setMissing(true);
+      else setCompany(c);
+    };
+    window.addEventListener("portfolio:companies-changed", onChanged);
+    return () => window.removeEventListener("portfolio:companies-changed", onChanged);
+  }, [companyId]);
+
   const handleDelete = async () => {
     if (!company) return;
     if (!window.confirm(`Delete ${company.name} entirely? This removes all its data — term sheet, security, compliance history, everything. This can't be undone.`)) {

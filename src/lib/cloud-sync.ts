@@ -76,6 +76,16 @@ function errorFields(err: { code?: string; message?: string } | null | undefined
 }
 
 // ---------------- Companies ----------------
+// What the cloud last held for each company (JSON). Lets pushCompanies() send only companies that actually changed
+// on this device, so a stale copy of an untouched company can never overwrite a newer edit made on another laptop.
+const cloudJson = new Map<string, string>();
+
+function notifyCompaniesChanged() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("portfolio:companies-changed"));
+  }
+}
+
 export async function pushCompanies(): Promise<Result> {
   const list = loadCompanies();
   if (list.length === 0) return { ok: true };
@@ -102,7 +112,9 @@ export async function pushCompanies(): Promise<Result> {
   }
   if (filtered.length === 0) return { ok: true };
 
-  const rows = filtered.map((c) => ({
+  const changed = filtered.filter((c) => cloudJson.get(c.id) !== JSON.stringify(c));
+  if (changed.length === 0) return { ok: true };
+  const rows = changed.map((c) => ({
     id: c.id,
     payload: c,
     updated_at: new Date().toISOString(),
@@ -113,6 +125,7 @@ export async function pushCompanies(): Promise<Result> {
   if (error) {
     return { ok: false, ...errorFields(error) };
   }
+  changed.forEach((c) => cloudJson.set(c.id, JSON.stringify(c)));
   return { ok: true };
 }
 
@@ -124,6 +137,7 @@ export async function deleteCompanyRemote(id: string): Promise<Result> {
   if (delErr) {
     return { ok: false, ...errorFields(delErr) };
   }
+  cloudJson.delete(id);
   const { error: tombErr } = await supabase
     .from("deleted_company_ids")
     .upsert([{ id, deleted_at: new Date().toISOString() }], { onConflict: "id" });
@@ -166,6 +180,103 @@ export async function pullCompanies(): Promise<Result> {
   );
   saveCompanies(Array.from(merged.values()));
   return { ok: true };
+}
+
+// ---------------- Live sync (companies) ----------------
+// Catch up with the cloud: the cloud's copy wins for companies it has; companies only this device has are kept and
+// pushed. Skipped while a local edit is waiting to be pushed, so an in-flight edit is never overwritten.
+export async function refreshCompaniesFromCloud(): Promise<Result> {
+  if (_pushCompaniesTimer) return { ok: true };
+  const { data, error } = await supabase.from("portfolio_companies").select("payload");
+  if (error) return { ok: false, ...errorFields(error) };
+  const { data: tombstones } = await supabase.from("deleted_company_ids").select("id");
+  if (_pushCompaniesTimer) return { ok: true };
+  const deletedIds = new Set((tombstones || []).map((t: { id: string }) => t.id));
+  const remote = new Map<string, Company>();
+  (data || []).forEach((row: { payload: Company }) => {
+    if (row.payload && !deletedIds.has(row.payload.id)) remote.set(row.payload.id, row.payload);
+  });
+  const local = loadCompanies();
+  const next: Company[] = [];
+  let changed = false;
+  let localOnly = false;
+  const seen = new Set<string>();
+  for (const c of local) {
+    if (deletedIds.has(c.id)) { changed = true; continue; }
+    const r = remote.get(c.id);
+    if (r) {
+      if (JSON.stringify(r) !== JSON.stringify(c)) changed = true;
+      next.push(r);
+      seen.add(c.id);
+    } else {
+      next.push(c);
+      localOnly = true;
+    }
+  }
+  remote.forEach((r, id) => {
+    if (!seen.has(id)) { next.push(r); changed = true; }
+  });
+  cloudJson.clear();
+  remote.forEach((r, id) => cloudJson.set(id, JSON.stringify(r)));
+  if (changed) {
+    saveCompanies(next);
+    notifyCompaniesChanged();
+  }
+  if (localOnly) pushCompaniesDebounced();
+  return { ok: true };
+}
+
+// Instant updates: other laptops' edits arrive through Supabase realtime. Returns a cleanup function.
+export function startCompaniesRealtime(): () => void {
+  if (typeof window === "undefined") return () => {};
+  const applyOne = (c: Company | undefined) => {
+    if (!c || !c.id || _pushCompaniesTimer) return;
+    const json = JSON.stringify(c);
+    cloudJson.set(c.id, json);
+    const local = loadCompanies();
+    const cur = local.find((x) => x.id === c.id);
+    if (cur && JSON.stringify(cur) === json) return; // our own echo
+    saveCompanies(cur ? local.map((x) => (x.id === c.id ? c : x)) : [...local, c]);
+    notifyCompaniesChanged();
+  };
+  const removeOne = (id: string | undefined) => {
+    if (!id) return;
+    cloudJson.delete(id);
+    const local = loadCompanies();
+    if (local.some((x) => x.id === id)) {
+      saveCompanies(local.filter((x) => x.id !== id));
+      notifyCompaniesChanged();
+    }
+  };
+  const channel = supabase
+    .channel("portfolio_companies_live")
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "portfolio_companies" },
+      (p: { eventType: string; new?: { payload?: Company }; old?: { id?: string } }) => {
+        if (p.eventType === "DELETE") removeOne(p.old?.id);
+        else applyOne(p.new?.payload);
+      },
+    )
+    .on(
+      "postgres_changes",
+      { event: "INSERT", schema: "public", table: "deleted_company_ids" },
+      (p: { new?: { id?: string } }) => removeOne(p.new?.id),
+    )
+    .subscribe((status: string) => {
+      // (Re)connected: catch up on anything missed while offline or asleep.
+      if (status === "SUBSCRIBED") void refreshCompaniesFromCloud();
+    });
+  const onVisible = () => {
+    if (!document.hidden) void refreshCompaniesFromCloud();
+  };
+  document.addEventListener("visibilitychange", onVisible);
+  window.addEventListener("online", onVisible);
+  return () => {
+    document.removeEventListener("visibilitychange", onVisible);
+    window.removeEventListener("online", onVisible);
+    supabase.removeChannel(channel);
+  };
 }
 
 // ---------------- Deals ----------------
@@ -231,6 +342,8 @@ export async function pullCompaniesOverwrite(): Promise<Result<Company[]>> {
     .map((row: { payload: Company }) => row.payload)
     .filter((c: Company) => !deletedIds.has(c.id));
   saveCompanies(list);
+  cloudJson.clear();
+  list.forEach((c: Company) => cloudJson.set(c.id, JSON.stringify(c)));
   return { ok: true, data: list };
 }
 

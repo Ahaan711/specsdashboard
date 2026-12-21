@@ -54,8 +54,15 @@ function PortfolioDashboard() {
   useEffect(() => {
     setCompanies(loadCompanies());
     const onSearch = (e: Event) => setQuery((e as CustomEvent<string>).detail || "");
+    const onChanged = () => setCompanies(loadCompanies());
     window.addEventListener("portfolio:search", onSearch);
-    return () => window.removeEventListener("portfolio:search", onSearch);
+    window.addEventListener("portfolio:companies-changed", onChanged);
+    window.addEventListener("portfolio:synced", onChanged);
+    return () => {
+      window.removeEventListener("portfolio:search", onSearch);
+      window.removeEventListener("portfolio:companies-changed", onChanged);
+      window.removeEventListener("portfolio:synced", onChanged);
+    };
   }, []);
 
   const filtered = useMemo(() => {
