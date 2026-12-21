@@ -1006,7 +1006,10 @@ function _stateSnapshot(){
            _documentCount: (state.documents||[]).length };
 }
 // Document rows replace the cloud chunks wholesale, so they are only sent when every local document has its body.
-function _docsHaveBodies(){ return (state.documents||[]).every(d=>d && (d.dataUrl || d.path)); }
+// Document rows replace the cloud rows wholesale, so they are never sent before the cloud's documents were read at least
+// once; otherwise a page that failed to load them would overwrite the cloud list with an empty one.
+let _docsHydrated = false;
+function _docsHaveBodies(){ return _docsHydrated && (state.documents||[]).every(d=>d && (d.dataUrl || d.path)); }
 function _documentRowsSnapshot(){
   const docs = (Array.isArray(state.documents) ? state.documents : []).map(d=>{
     if(d && d.path && d.dataUrl){ const { dataUrl, ...meta } = d; return meta; }
@@ -1156,7 +1159,12 @@ async function _cloudHydrateDocuments(opts){
     const { data:indexRows, error:indexError } = await _sb.from('shared_state').select('key,value,updated_at').eq('key', DOCS_INDEX_KEY);
     if(indexError){ console.warn('[cloud] docs index', indexError); return false; }
     const indexPayload = Array.isArray(indexRows) && indexRows[0] ? indexRows[0].value : null;
-    if(!indexPayload || !Array.isArray(indexPayload.keys) || !indexPayload.keys.length) return false;
+    if(!indexPayload){ _docsHydrated = true; return false; } // no document rows in the cloud yet
+    if(!Array.isArray(indexPayload.keys) || !indexPayload.keys.length){
+      // An index that lists nothing is only trusted when it also says it holds nothing.
+      if(+indexPayload.count > 0) return false;
+      _docsHydrated = true; return false;
+    }
     const { data:docRows, error:docError } = await _sb.from('shared_state').select('key,value,updated_at').in('key', indexPayload.keys);
     if(docError){ console.warn('[cloud] docs hydrate', docError); return false; }
     const order = new Map(indexPayload.keys.map((key, i) => [key, i]));
@@ -1167,8 +1175,11 @@ async function _cloudHydrateDocuments(opts){
       .forEach(row=>{ if(Array.isArray(row?.value?.documents)) docs.push(...row.value.documents); });
     if(indexPayload._rev) _localRev = Math.max(_localRev, +indexPayload._rev || 0);
     if(indexPayload._rev) _lastHydratedRev = Math.max(_lastHydratedRev, +indexPayload._rev || 0);
+    // Fewer rows than the index promised means a chunk failed to load; do not treat the list as read.
+    if(docs.length < (+indexPayload.count || 0)) return false;
     _mergeDocTombstones(indexPayload.deletedDocIds);
     _applyDocumentsFromCloud(docs, opts || {});
+    _docsHydrated = true;
     _persistLocalState();
     return true;
   } catch(e){ console.warn('[cloud] docs hydrate ex', e); return false; }
