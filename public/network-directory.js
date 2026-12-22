@@ -137,6 +137,7 @@ function emptyState(){
 }
 
 /* Directory */
+function lastMeetingRec(id){ const m = (mtgByOrg.get(id)||[]).filter(x=>x.meeting_date).sort((a,b)=>String(a.meeting_date).localeCompare(String(b.meeting_date))); return m.length ? m[m.length-1] : null; }
 function lastMeeting(id){ const m = (mtgByOrg.get(id)||[]).map(x=>x.meeting_date).filter(Boolean).sort(); return m.length ? m[m.length-1] : null; }
 const fmtDate = d => { if(!d) return '—'; const t = new Date(d+'T00:00:00'); return isNaN(t) ? d : t.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}); };
 const uniqSorted = arr => Array.from(new Set(arr.filter(Boolean))).sort((a,b)=>a.localeCompare(b));
@@ -145,7 +146,7 @@ function orgRows(){
   const counts = o => (linksByOrg.get(o.id)||[]).length;
   let rows = S.orgs.filter(o=>(S.type==='All' || o.type===S.type) && (!S.metOnly || o.met) && (!S.fState || o.state===S.fState) && (!S.fCity || o.city===S.fCity));
   const q = S.q.trim().toLowerCase();
-  if(q) rows = rows.filter(o=>[o.name,o.city,o.state,o.network,o.parent,o.firm_type,o.frn,o.reg_no].some(v=>String(v||'').toLowerCase().includes(q))
+  if(q) rows = rows.filter(o=>[o.name,o.city,o.state,o.network,o.parent,o.firm_type].some(v=>String(v||'').toLowerCase().includes(q))
     || (linksByOrg.get(o.id)||[]).some(l=>(coById.get(l.company_id)?.name||'').toLowerCase().includes(q)));
   return sortRows(rows, S.sort, (o,k)=> k==='companies' ? counts(o) : k==='group' ? (o.network||o.parent||'') : k==='met' ? (o.met?1:0) : k==='last' ? lastMeeting(o.id) : o[k]);
 }
@@ -161,8 +162,8 @@ function renderDirectory(){
       <td style="color:var(--text-dim);font-size:12px">${esc(o.network||o.parent||o.firm_type||'—')}</td>
       <td class="num"><b>${n||'—'}</b></td>
       <td style="text-align:center" onclick="event.stopPropagation()"><input type="checkbox" ${o.met?'checked':''} title="Had a call / meeting" onchange="NetworkDirectory.setMet('${o.id}',this.checked)"></td>
-      <td style="font-size:12px">${fmtDate(lastMeeting(o.id))}</td></tr>`;}).join('');
-  return `<div class="toolbar"><input class="grow" placeholder="Search name, city, group, FRN or a company they work with…" value="${esc(S.q)}" oninput="NetworkDirectory.setQ(this.value)">${chips}
+      <td style="font-size:12px">${(()=>{ const m = lastMeetingRec(o.id); return m ? fmtDate(m.meeting_date)+(m.their_attendees?`<div style="color:var(--text-dim)">${esc(m.their_attendees)}</div>`:'') : '—'; })()}</td></tr>`;}).join('');
+  return `<div class="toolbar"><input class="grow" placeholder="Search name, city, group or a company they work with…" value="${esc(S.q)}" oninput="NetworkDirectory.setQ(this.value)">${chips}
       <select onchange="NetworkDirectory.setCF('fState',this.value)">${selectOpts(uniqSorted(S.orgs.map(o=>o.state)),S.fState,'All states')}</select>
       <select onchange="NetworkDirectory.setCF('fCity',this.value)">${selectOpts(uniqSorted(S.orgs.filter(o=>!S.fState||o.state===S.fState).map(o=>o.city)),S.fCity,'All cities')}</select>
       <button class="btn ${S.metOnly?'btn-primary':'btn-ghost'} btn-sm" onclick="NetworkDirectory.toggleMetOnly()">✓ Met ${S.orgs.filter(o=>o.met).length}</button>
@@ -226,10 +227,10 @@ const section = (title, action, inner) => `<div style="display:flex;justify-cont
 function meetingForm(o){
   const m = S.form.id ? S.meetings.find(x=>x.id===S.form.id) : null; const v = k => esc(m ? (m[k]||'') : '');
   return `<div class="card" style="margin-bottom:10px"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-    ${field('Date',`<input id="mfDate" type="date" ${inp} value="${m?esc(m.meeting_date||''):today()}">`)}
+    ${field('Date met',`<input id="mfDate" type="date" ${inp} value="${m?esc(m.meeting_date||''):today()}">`)}
     ${field('Follow-up date (optional)',`<input id="mfFollow" type="date" ${inp} value="${v('follow_up_date')}">`)}
     ${field('Who from us',`<input id="mfUs" ${inp} value="${v('our_attendees')}" placeholder="e.g. Ahaan, Saurabh">`)}
-    ${field('Who we met',`<input id="mfThem" ${inp} value="${v('their_attendees')}" placeholder="Name, role">`)}
+    ${field('Person met (name, role)',`<input id="mfThem" ${inp} value="${v('their_attendees')}" placeholder="e.g. Raj Mehta, CFO">`)}
     ${field('Notes',`<textarea id="mfNotes" rows="4" ${inp}>${v('notes')}</textarea>`,true)}
     ${field('Next steps',`<textarea id="mfNext" rows="2" ${inp}>${v('next_steps')}</textarea>`,true)}
   </div><div style="margin-top:10px;display:flex;gap:8px"><button class="btn btn-primary btn-sm" ${S.busy?'disabled':''} onclick="NetworkDirectory.saveMeeting()">Save meeting</button><button class="btn btn-ghost btn-sm" onclick="NetworkDirectory.cancelForm()">Cancel</button></div></div>`;
@@ -255,12 +256,13 @@ function renderAddOrg(){
       ${field('Group / parent',`<input id="aoParent" ${inp} value="${v('parent')}">`)}
       ${field('Network',`<input id="aoNetwork" ${inp} value="${v('network')}">`)}
       ${field('City',`<input id="aoCity" ${inp} value="${v('city')}">`)}${field('State',`<input id="aoState" ${inp} value="${v('state')}">`)}
-      ${field('FRN (audit firms)',`<input id="aoFrn" ${inp} value="${v('frn')}">`)}${field('SEBI reg. no.',`<input id="aoReg" ${inp} value="${v('reg_no')}">`)}
       ${field('HQ / address',`<input id="aoHq" ${inp} value="${v('hq')}">`,true)}
       ${field('Notable deals / track record',`<textarea id="aoNotable" rows="2" ${inp}>${v('notable')}</textarea>`,true)}
       ${field('Our assessment',`<textarea id="aoAssess" rows="3" ${inp}>${v('assessment')}</textarea>`,true)}
       ${field('About them',`<textarea id="aoNotes" rows="3" ${inp}>${esc(o&&o.extra&&o.extra.about||'')}</textarea>`,true)}
     </div>
+    ${o?'':`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)"><div style="font-size:12px;color:var(--text-dim);margin-bottom:8px">Have you met them? Fill these in and the meeting is logged and "Met" is ticked for you.</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">${field('Person met (name, role)',`<input id="aoPerson" ${inp} placeholder="e.g. Raj Mehta, CFO">`)}${field('Date met',`<input id="aoMetDate" type="date" ${inp}>`)}</div></div>`}
     <div style="font-size:11px;color:var(--text-dim);margin-top:8px">Deals they've done or sent us, meetings and contacts are added from the profile after saving.</div>
     <div style="margin-top:12px;display:flex;gap:8px"><button class="btn btn-primary" ${S.busy?'disabled':''} onclick="NetworkDirectory.saveOrg()">${o?'Save':'Add'}</button><button class="btn btn-ghost" onclick="NetworkDirectory.hideAdd()">Cancel</button></div>
   </div></div>`;
@@ -311,7 +313,7 @@ function renderOrgModal(){
   return `<div class="modal-bg open" onclick="if(event.target===this)NetworkDirectory.closeOrg()"><div class="modal" style="max-width:980px">
     <h2><span>${esc(o.name)} <span style="font-size:12px;font-weight:400;color:var(--text-dim)">· ${esc(o.type)}</span></span><span class="x" onclick="NetworkDirectory.closeOrg()">×</span></h2>
     <label style="display:inline-flex;align-items:center;gap:8px;margin-bottom:10px;font-size:14px;cursor:pointer"><input type="checkbox" ${o.met?'checked':''} onchange="NetworkDirectory.setMet('${o.id}',this.checked)"> <b>Had a call / meeting with them</b></label> <a href="#" style="margin-left:16px;font-size:12px" onclick="event.preventDefault();NetworkDirectory.editOrg('${o.id}')">✎ Edit details</a>
-    <div>${kv('City / state',[o.city,o.state].filter(Boolean).join(', '))}${kv('Firm type',o.firm_type)}${kv('Network',o.network)}${kv('Parent / group',o.parent)}${kv('FRN',o.frn)}${kv('SEBI reg. no.',o.reg_no)}${kv('HQ / address',o.hq)}${kv('Depth of data',o.depth)}${kv('Notable deals',o.notable)}${kv('Assessment',o.assessment)}${kv('About',o.extra&&o.extra.about)}${kv('Audit counts',statLine)}</div>
+    <div>${kv('City / state',[o.city,o.state].filter(Boolean).join(', '))}${kv('Firm type',o.firm_type)}${kv('Network',o.network)}${kv('Parent / group',o.parent)}${kv('HQ / address',o.hq)}${kv('Depth of data',o.depth)}${kv('Notable deals',o.notable)}${kv('Assessment',o.assessment)}${kv('About',o.extra&&o.extra.about)}${kv('Audit counts',statLine)}</div>
     ${section(`Meetings (${mt.length})`, f&&f.kind==='meeting'?'':`<button class="btn btn-primary btn-sm" onclick="NetworkDirectory.newMeeting()">+ Log meeting</button>`, (f&&f.kind==='meeting'?meetingForm(o):'')+(mtList||(f&&f.kind==='meeting'?'':'<div style="font-size:13px;color:var(--text-dim)">No meetings logged yet.</div>')))}
     ${section(`Deals &amp; referrals (${dl.length})`, f&&f.kind==='deal'?'':`<button class="btn btn-ghost btn-sm" onclick="NetworkDirectory.newDeal()">+ Add deal</button>`, (f&&f.kind==='deal'?dealForm():'')+dealList)}
     ${section(`Contacts (${cons.length})`, f&&f.kind==='contact'?'':`<button class="btn btn-ghost btn-sm" onclick="NetworkDirectory.newContact()">+ Add contact</button>`, (f&&f.kind==='contact'?contactForm():'')+conList)}
@@ -497,7 +499,7 @@ async function saveOrg(){
   if(dup){ S.addOrg = false; S.open = dup.id; S.msg = `"${dup.name}" is already in the directory as ${dup.type}, so I opened it instead.`; render(); return; }
   await guarded(async()=>{
     const row = { type, name, name_key:key, city:txt($v('aoCity')), state:txt($v('aoState')), parent:txt($v('aoParent')), network:txt($v('aoNetwork')), firm_type:txt($v('aoFirm')),
-      frn:txt($v('aoFrn')), reg_no:txt($v('aoReg')), hq:txt($v('aoHq')), notable:txt($v('aoNotable')), assessment:txt($v('aoAssess')) };
+      hq:txt($v('aoHq')), notable:txt($v('aoNotable')), assessment:txt($v('aoAssess')) };
     if(editing){
       row.extra = { ...(editing.extra||{}), about:txt($v('aoNotes')), edited:true };   // "edited" keeps a later Excel re-import from overwriting these details
       const { data, error } = await _sb.from('nd_orgs').update(row).eq('id', editing.id).select().single(); if(error) throw error;
@@ -506,6 +508,13 @@ async function saveOrg(){
       row.extra = { about:txt($v('aoNotes')) }; row.source = 'manual';
       const { data, error } = await _sb.from('nd_orgs').insert(row).select().single(); if(error) throw error;
       S.orgs.push(data); index(); S.addOrg = false; S.open = data.id; S.type = 'All'; S.q = '';
+      const person = txt($v('aoPerson')), metDate = $v('aoMetDate');
+      if(person || metDate){                                   // first meeting, logged together with the organisation
+        try{
+          const { data:m, error:me } = await _sb.from('nd_meetings').insert({ org_id:data.id, meeting_date:metDate||today(), their_attendees:person }).select().single(); if(me) throw me;
+          S.meetings.push(m); index(); await ensureMet(data.id);
+        }catch(e){ console.warn('[network] first meeting', e); S.msg = 'The organisation was added, but the meeting could not be saved. Please log it from the profile.'; }
+      }
     }
   });
 }
