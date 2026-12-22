@@ -12,7 +12,7 @@ const S = {
   sub:'dir', type:'All', q:'', sort:{ key:'companies', dir:'desc' },
   cq:'', cStatus:'', cScreen:'', cSector:'', cSort:{ key:'name', dir:'asc' },
   open:null, openCompany:null, importState:null,
-  meetings:[], contacts:[], metOnly:false, form:null, addOrg:false, msg:'', busy:false,
+  meetings:[], contacts:[], deals:[], metOnly:false, form:null, addOrg:false, msg:'', busy:false,
 };
 let root = null;
 
@@ -44,26 +44,48 @@ async function fetchAll(table, columns, filter){
 async function load(force){
   if(S.loading) return;
   if(S.loaded && !force) return;
-  const silent = S.loaded;                 // refreshing data already on screen: no spinner, keep any open form
+  const silent = S.loaded, before = silent ? signature() : '';                 // refreshing data already on screen: no spinner, keep any open form
   S.loading = true; S.error = ''; if(!silent) render();
   try{
     if(typeof _sb==='undefined' || !_sb) throw new Error('Cloud connection is not available');
-    const [orgs, companies, links, meetings, contacts] = await Promise.all([
+    const [orgs, companies, links, meetings, contacts, deals] = await Promise.all([
       fetchAll('nd_orgs','*', q=>q.is('deleted_at',null).order('name')),
       fetchAll('nd_companies','*', q=>q.is('deleted_at',null).order('name')),
       fetchAll('nd_links','id,org_id,company_id,role,detail', q=>q.order('id')),
       fetchAll('nd_meetings','*', q=>q.is('deleted_at',null).order('meeting_date',{ascending:false})),
       fetchAll('nd_contacts','*', q=>q.is('deleted_at',null).order('name')),
+      fetchAll('nd_deals','*', q=>q.is('deleted_at',null).order('deal_date',{ascending:false})),
     ]);
-    S.orgs = orgs; S.companies = companies; S.links = links; S.meetings = meetings; S.contacts = contacts; S.loaded = true;
+    S.orgs = orgs; S.companies = companies; S.links = links; S.meetings = meetings; S.contacts = contacts; S.deals = deals; S.loaded = true;
     index();
-  }catch(e){ console.warn('[network] load', e); S.error = (e && e.message) || 'Could not load the directory'; }
-  finally{ S.loading = false; if(!(silent && S.form)) render(); }
+  }catch(e){ console.warn('[network] load', e); if(!silent) S.error = (e && e.message) || 'Could not load the directory'; }   // a failed background refresh keeps what is on screen
+  finally{
+    S.loading = false;
+    if(!silent) render();
+    else if(signature()!==before && !busyEditing()) render();
+  }
 }
-let orgById = new Map(), coById = new Map(), linksByOrg = new Map(), linksByCo = new Map(), mtgByOrg = new Map(), conByOrg = new Map();
+const sig = a => a.length+':'+a.reduce((m,x)=>{ const t = x.updated_at||''; return t>m?t:m; },'');
+function signature(){ return [S.orgs,S.companies,S.meetings,S.contacts,S.deals].map(sig).join('|')+'|'+S.links.length; }
+// Never re-draw while someone is typing in a form, a search box or a dropdown, or has the Excel preview open.
+function busyEditing(){
+  if(S.form || S.addOrg || S.busy || S.sub==='import') return true;
+  const a = document.activeElement; return !!(a && root && root.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type!=='checkbox');
+}
+let pollTimer = null;
+function startPolling(){
+  if(pollTimer) return;
+  pollTimer = setInterval(()=>{
+    const sec = document.getElementById('network');
+    if(document.hidden || !sec || !sec.classList.contains('active') || S.loading) return;
+    load(true);
+  }, 20000);
+}
+let orgById = new Map(), coById = new Map(), linksByOrg = new Map(), linksByCo = new Map(), mtgByOrg = new Map(), conByOrg = new Map(), dealsByOrg = new Map();
 function index(){
   orgById = new Map(S.orgs.map(o=>[o.id,o])); coById = new Map(S.companies.map(c=>[c.id,c]));
-  linksByOrg = new Map(); linksByCo = new Map(); mtgByOrg = new Map(); conByOrg = new Map();
+  linksByOrg = new Map(); linksByCo = new Map(); mtgByOrg = new Map(); conByOrg = new Map(); dealsByOrg = new Map();
+  S.deals.forEach(d=>{ if(orgById.has(d.org_id)) (dealsByOrg.get(d.org_id)||dealsByOrg.set(d.org_id,[]).get(d.org_id)).push(d); });
   S.meetings.forEach(m=>{ if(orgById.has(m.org_id)) (mtgByOrg.get(m.org_id)||mtgByOrg.set(m.org_id,[]).get(m.org_id)).push(m); });
   S.contacts.forEach(c=>{ if(orgById.has(c.org_id)) (conByOrg.get(c.org_id)||conByOrg.set(c.org_id,[]).get(c.org_id)).push(c); });
   S.links.forEach(l=>{
@@ -213,17 +235,41 @@ function contactForm(){
   </div><div style="margin-top:10px;display:flex;gap:8px"><button class="btn btn-primary btn-sm" ${S.busy?'disabled':''} onclick="NetworkDirectory.saveContact()">Save contact</button><button class="btn btn-ghost btn-sm" onclick="NetworkDirectory.cancelForm()">Cancel</button></div></div>`;
 }
 function renderAddOrg(){
-  return `<div class="modal-bg open" style="z-index:1200" onclick="if(event.target===this)NetworkDirectory.hideAdd()"><div class="modal" style="max-width:560px">
-    <h2><span>Add organisation</span><span class="x" onclick="NetworkDirectory.hideAdd()">×</span></h2>
+  const o = typeof S.addOrg==='string' ? orgById.get(S.addOrg) : null;
+  const v = k => esc(o ? (o[k]||'') : '');
+  const typeOpts = (TYPES.includes(o&&o.type)||!o ? TYPES : [o.type,...TYPES]).map(t=>`<option ${o&&o.type===t?'selected':''}>${esc(t)}</option>`).join('');
+  return `<div class="modal-bg open" style="z-index:1200" onclick="if(event.target===this)NetworkDirectory.hideAdd()"><div class="modal" style="max-width:720px">
+    <h2><span>${o?'Edit organisation':'Add organisation'}</span><span class="x" onclick="NetworkDirectory.hideAdd()">×</span></h2>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-      ${field('Name *',`<input id="aoName" ${inp}>`,true)}
-      ${field('Type',`<select id="aoType" ${inp}>${TYPES.map(t=>`<option>${esc(t)}</option>`).join('')}</select>`)}
-      ${field('Group / parent',`<input id="aoParent" ${inp}>`)}
-      ${field('City',`<input id="aoCity" ${inp}>`)}${field('State',`<input id="aoState" ${inp}>`)}
-      ${field('About them (optional)',`<textarea id="aoNotes" rows="3" ${inp}></textarea>`,true)}
+      ${field('Name *',`<input id="aoName" ${inp} value="${v('name')}">`,true)}
+      ${field('Type',`<select id="aoType" ${inp}>${typeOpts}</select>`)}
+      ${field('Firm type',`<input id="aoFirm" ${inp} value="${v('firm_type')}" placeholder="e.g. Large national firm, NBFC, Merchant banker">`)}
+      ${field('Group / parent',`<input id="aoParent" ${inp} value="${v('parent')}">`)}
+      ${field('Network',`<input id="aoNetwork" ${inp} value="${v('network')}">`)}
+      ${field('City',`<input id="aoCity" ${inp} value="${v('city')}">`)}${field('State',`<input id="aoState" ${inp} value="${v('state')}">`)}
+      ${field('FRN (audit firms)',`<input id="aoFrn" ${inp} value="${v('frn')}">`)}${field('SEBI reg. no.',`<input id="aoReg" ${inp} value="${v('reg_no')}">`)}
+      ${field('HQ / address',`<input id="aoHq" ${inp} value="${v('hq')}">`,true)}
+      ${field('Notable deals / track record',`<textarea id="aoNotable" rows="2" ${inp}>${v('notable')}</textarea>`,true)}
+      ${field('Our assessment',`<textarea id="aoAssess" rows="3" ${inp}>${v('assessment')}</textarea>`,true)}
+      ${field('About them',`<textarea id="aoNotes" rows="3" ${inp}>${esc(o&&o.extra&&o.extra.about||'')}</textarea>`,true)}
     </div>
-    <div style="margin-top:12px;display:flex;gap:8px"><button class="btn btn-primary" ${S.busy?'disabled':''} onclick="NetworkDirectory.saveOrg()">Add</button><button class="btn btn-ghost" onclick="NetworkDirectory.hideAdd()">Cancel</button></div>
+    <div style="font-size:11px;color:var(--text-dim);margin-top:8px">Deals they've done or sent us, meetings and contacts are added from the profile after saving.</div>
+    <div style="margin-top:12px;display:flex;gap:8px"><button class="btn btn-primary" ${S.busy?'disabled':''} onclick="NetworkDirectory.saveOrg()">${o?'Save':'Add'}</button><button class="btn btn-ghost" onclick="NetworkDirectory.hideAdd()">Cancel</button></div>
   </div></div>`;
+}
+const DEAL_KINDS = ['Done by them','Sent to us','Sent by us'];
+function dealForm(){
+  const d = S.form.id ? S.deals.find(x=>x.id===S.form.id) : null; const v = k => esc(d ? (d[k]==null?'':d[k]) : '');
+  return `<div class="card" style="margin-bottom:10px"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+    ${field('Company / deal',`<input id="dfCo" ${inp} value="${v('company_name')}">`,true)}
+    ${field('What kind',`<select id="dfKind" ${inp}>${DEAL_KINDS.map(k=>`<option ${d&&d.kind===k?'selected':''}>${k}</option>`).join('')}</select>`)}
+    ${field('Their role',`<input id="dfRole" ${inp} value="${v('role')}" placeholder="Auditor, lead manager, arranger, referrer…">`)}
+    ${field('Date',`<input id="dfDate" type="date" ${inp} value="${d?esc(d.deal_date||''):''}">`)}
+    ${field('Size ₹ Cr',`<input id="dfSize" ${inp} value="${v('size_cr')}">`)}
+    ${field('Sector',`<input id="dfSector" ${inp} value="${v('sector')}">`)}
+    ${field('Outcome / status',`<input id="dfStatus" ${inp} value="${v('status')}" placeholder="e.g. Closed, Passed, In discussion">`)}
+    ${field('Notes',`<textarea id="dfNotes" rows="2" ${inp}>${v('notes')}</textarea>`,true)}
+  </div><div style="margin-top:10px;display:flex;gap:8px"><button class="btn btn-primary btn-sm" ${S.busy?'disabled':''} onclick="NetworkDirectory.saveDeal()">Save deal</button><button class="btn btn-ghost btn-sm" onclick="NetworkDirectory.cancelForm()">Cancel</button></div></div>`;
 }
 function renderOrgModal(){
   const o = orgById.get(S.open); if(!o) return '';
@@ -250,12 +296,16 @@ function renderOrgModal(){
   const cons = (conByOrg.get(o.id)||[]).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name)));
   const conList = cons.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Role</th><th>Email</th><th>Phone</th><th>Notes</th><th></th></tr></thead><tbody>${cons.map(c=>`<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.role||'—')}</td><td>${esc(c.email||'—')}</td><td>${esc(c.phone||'—')}</td><td style="font-size:12px">${esc(c.notes||'')}</td>
       <td style="white-space:nowrap;font-size:12px"><a href="#" onclick="event.preventDefault();NetworkDirectory.editContact('${c.id}')">Edit</a> &nbsp; <a href="#" onclick="event.preventDefault();NetworkDirectory.deleteContact('${c.id}')" style="color:var(--red-neg)">Remove</a></td></tr>`).join('')}</tbody></table></div>` : '<div style="font-size:13px;color:var(--text-dim)">No contacts yet.</div>';
+  const dl = (dealsByOrg.get(o.id)||[]).slice().sort((a,b)=>String(b.deal_date||'').localeCompare(String(a.deal_date||'')));
+  const dealList = dl.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Company / deal</th><th>Kind</th><th>Their role</th><th class="num">₹ Cr</th><th>Sector</th><th>Outcome</th><th>Notes</th><th></th></tr></thead><tbody>${dl.map(d=>`<tr><td>${fmtDate(d.deal_date)}</td><td><b>${esc(d.company_name)}</b></td><td>${esc(d.kind)}</td><td>${esc(d.role||'—')}</td><td class="num">${fmtN(d.size_cr)}</td><td>${esc(d.sector||'—')}</td><td>${esc(d.status||'—')}</td><td style="font-size:12px;max-width:260px">${esc(d.notes||'')}</td>
+      <td style="white-space:nowrap;font-size:12px"><a href="#" onclick="event.preventDefault();NetworkDirectory.editDeal('${d.id}')">Edit</a> &nbsp; <a href="#" onclick="event.preventDefault();NetworkDirectory.deleteDeal('${d.id}')" style="color:var(--red-neg)">Delete</a></td></tr>`).join('')}</tbody></table></div>` : '<div style="font-size:13px;color:var(--text-dim)">No deals recorded yet. Add deals they have done or sent to us.</div>';
   const f = S.form && S.form.orgId===o.id ? S.form : null;
   return `<div class="modal-bg open" onclick="if(event.target===this)NetworkDirectory.closeOrg()"><div class="modal" style="max-width:980px">
     <h2><span>${esc(o.name)} <span style="font-size:12px;font-weight:400;color:var(--text-dim)">· ${esc(o.type)}</span></span><span class="x" onclick="NetworkDirectory.closeOrg()">×</span></h2>
-    <label style="display:inline-flex;align-items:center;gap:8px;margin-bottom:10px;font-size:14px;cursor:pointer"><input type="checkbox" ${o.met?'checked':''} onchange="NetworkDirectory.setMet('${o.id}',this.checked)"> <b>Had a call / meeting with them</b></label>
+    <label style="display:inline-flex;align-items:center;gap:8px;margin-bottom:10px;font-size:14px;cursor:pointer"><input type="checkbox" ${o.met?'checked':''} onchange="NetworkDirectory.setMet('${o.id}',this.checked)"> <b>Had a call / meeting with them</b></label> <a href="#" style="margin-left:16px;font-size:12px" onclick="event.preventDefault();NetworkDirectory.editOrg('${o.id}')">✎ Edit details</a>
     <div>${kv('City / state',[o.city,o.state].filter(Boolean).join(', '))}${kv('Firm type',o.firm_type)}${kv('Network',o.network)}${kv('Parent / group',o.parent)}${kv('FRN',o.frn)}${kv('SEBI reg. no.',o.reg_no)}${kv('HQ / address',o.hq)}${kv('Depth of data',o.depth)}${kv('Notable deals',o.notable)}${kv('Assessment',o.assessment)}${kv('About',o.extra&&o.extra.about)}${kv('Audit counts',statLine)}</div>
     ${section(`Meetings (${mt.length})`, f&&f.kind==='meeting'?'':`<button class="btn btn-primary btn-sm" onclick="NetworkDirectory.newMeeting()">+ Log meeting</button>`, (f&&f.kind==='meeting'?meetingForm(o):'')+(mtList||(f&&f.kind==='meeting'?'':'<div style="font-size:13px;color:var(--text-dim)">No meetings logged yet.</div>')))}
+    ${section(`Deals &amp; referrals (${dl.length})`, f&&f.kind==='deal'?'':`<button class="btn btn-ghost btn-sm" onclick="NetworkDirectory.newDeal()">+ Add deal</button>`, (f&&f.kind==='deal'?dealForm():'')+dealList)}
     ${section(`Contacts (${cons.length})`, f&&f.kind==='contact'?'':`<button class="btn btn-ghost btn-sm" onclick="NetworkDirectory.newContact()">+ Add contact</button>`, (f&&f.kind==='contact'?contactForm():'')+conList)}
     ${table('auditor','Companies they audit')}${table('lead_manager','Companies they lead-manage')}
     ${!ls.length?'<div style="margin-top:14px;color:var(--text-dim);font-size:13px">No companies linked to this organisation in the imported sheets.</div>':''}
@@ -361,7 +411,10 @@ async function runImport(){
     const orgRows = p.orgs.map(o=>({ type:o.type, name:o.name, name_key:o.name_key, city:o.city||null, state:o.state||null, frn:o.frn||null, reg_no:o.reg_no||null,
       firm_type:o.firm_type||null, network:o.network||null, parent:o.parent||null, hq:o.hq||null, depth:o.depth||null, notable:o.notable||null, assessment:o.assessment||null,
       stats:o.stats||{}, source:o.source||'excel' }));
-    const savedOrgs = await chunked('nd_orgs', orgRows, { onConflict:'type,name_key' }, 'id,type,name_key');
+    // Organisations you added or edited by hand are left exactly as they are; the import only links to them.
+    const protectedKeys = new Set(S.orgs.filter(o=>o.source==='manual' || (o.extra&&o.extra.edited)).map(o=>o.type+'|'+o.name_key));
+    const savedOrgs = await chunked('nd_orgs', orgRows.filter(o=>!protectedKeys.has(o.type+'|'+o.name_key)), { onConflict:'type,name_key' }, 'id,type,name_key');
+    S.orgs.filter(o=>protectedKeys.has(o.type+'|'+o.name_key)).forEach(o=>savedOrgs.push({ id:o.id, type:o.type, name_key:o.name_key }));
     S.importState.log.push(`Organisations saved: ${savedOrgs.length}`, 'Saving companies…'); render();
     const savedCo = await chunked('nd_companies', p.companies, { onConflict:'name_key' }, 'id,name_key');
     S.importState.log.push(`Companies saved: ${savedCo.length}`, 'Saving links…'); render();
@@ -430,13 +483,45 @@ async function setMet(id, checked){
 }
 async function saveOrg(){
   const name = $v('aoName'); if(!name){ S.msg = 'Please enter a name.'; render(); return; }
+  const editing = typeof S.addOrg==='string' ? orgById.get(S.addOrg) : null;
   const type = $v('aoType') || 'Other', key = nameKey(name);
-  const dup = S.orgs.find(o=>o.type===type && o.name_key===key);
+  const dup = S.orgs.find(o=>o.type===type && o.name_key===key && (!editing || o.id!==editing.id));
   if(dup){ S.addOrg = false; S.open = dup.id; S.msg = `"${dup.name}" is already in the directory as ${dup.type}, so I opened it instead.`; render(); return; }
   await guarded(async()=>{
-    const row = { type, name, name_key:key, city:txt($v('aoCity')), state:txt($v('aoState')), parent:txt($v('aoParent')), extra:{ about:txt($v('aoNotes')) }, source:'manual' };
-    const { data, error } = await _sb.from('nd_orgs').insert(row).select().single(); if(error) throw error;
-    S.orgs.push(data); index(); S.addOrg = false; S.open = data.id; S.type = 'All'; S.q = '';
+    const row = { type, name, name_key:key, city:txt($v('aoCity')), state:txt($v('aoState')), parent:txt($v('aoParent')), network:txt($v('aoNetwork')), firm_type:txt($v('aoFirm')),
+      frn:txt($v('aoFrn')), reg_no:txt($v('aoReg')), hq:txt($v('aoHq')), notable:txt($v('aoNotable')), assessment:txt($v('aoAssess')) };
+    if(editing){
+      row.extra = { ...(editing.extra||{}), about:txt($v('aoNotes')), edited:true };   // "edited" keeps a later Excel re-import from overwriting these details
+      const { data, error } = await _sb.from('nd_orgs').update(row).eq('id', editing.id).select().single(); if(error) throw error;
+      S.orgs = S.orgs.map(o=>o.id===editing.id ? data : o); index(); S.addOrg = false;
+    }else{
+      row.extra = { about:txt($v('aoNotes')) }; row.source = 'manual';
+      const { data, error } = await _sb.from('nd_orgs').insert(row).select().single(); if(error) throw error;
+      S.orgs.push(data); index(); S.addOrg = false; S.open = data.id; S.type = 'All'; S.q = '';
+    }
+  });
+}
+async function saveDeal(){
+  const f = S.form; if(!f) return;
+  const row = { org_id:f.orgId, company_name:$v('dfCo'), kind:$v('dfKind')||'Done by them', role:txt($v('dfRole')), deal_date:$v('dfDate')||null, size_cr:num($v('dfSize')), sector:txt($v('dfSector')), status:txt($v('dfStatus')), notes:txt($v('dfNotes')) };
+  if(!row.company_name){ S.msg = 'Please enter the company or deal name.'; render(); return; }
+  if($v('dfSize') && row.size_cr===null){ S.msg = 'Size should be a number in ₹ Cr.'; render(); return; }
+  await guarded(async()=>{
+    if(f.id){
+      const { data, error } = await _sb.from('nd_deals').update(row).eq('id', f.id).select().single(); if(error) throw error;
+      S.deals = S.deals.map(d=>d.id===f.id ? data : d);
+    }else{
+      const { data, error } = await _sb.from('nd_deals').insert(row).select().single(); if(error) throw error;
+      S.deals.push(data);
+    }
+    index(); S.form = null;
+  });
+}
+async function deleteDeal(id){
+  if(!confirm('Delete this deal?')) return;
+  await guarded(async()=>{
+    const { error } = await _sb.from('nd_deals').update({ deleted_at:new Date().toISOString() }).eq('id', id); if(error) throw error;
+    S.deals = S.deals.filter(d=>d.id!==id); index();
   });
 }
 async function ensureMet(orgId){
@@ -490,7 +575,7 @@ async function deleteContact(id){
 
 /* ---------------- public API ---------------- */
 window.NetworkDirectory = {
-  open(){ root = document.getElementById('ndRoot'); render(); load(S.loaded); },   // re-opening the tab refreshes quietly
+  open(){ root = document.getElementById('ndRoot'); render(); load(S.loaded); startPolling(); },   // re-opening the tab refreshes quietly
   reload(){ load(true); },
   setSub(k){ S.sub = k; render(); },
   setType(t){ S.type = t; render(); },
@@ -503,7 +588,8 @@ window.NetworkDirectory = {
   clearMsg(){ S.msg = ''; render(); },
   toggleMetOnly(){ S.metOnly = !S.metOnly; render(); },
   showAdd(){ S.addOrg = true; render(); }, hideAdd(){ S.addOrg = false; render(); },
-  setMet, saveOrg, newMeeting(){ S.form = { kind:'meeting', orgId:S.open, id:null }; render(); }, editMeeting(id){ S.form = { kind:'meeting', orgId:S.open, id }; render(); },
+  setMet, saveOrg, saveDeal, deleteDeal, editOrg(id){ S.addOrg = id; render(); },
+  newDeal(){ S.form = { kind:'deal', orgId:S.open, id:null }; render(); }, editDeal(id){ S.form = { kind:'deal', orgId:S.open, id }; render(); }, newMeeting(){ S.form = { kind:'meeting', orgId:S.open, id:null }; render(); }, editMeeting(id){ S.form = { kind:'meeting', orgId:S.open, id }; render(); },
   newContact(){ S.form = { kind:'contact', orgId:S.open, id:null }; render(); }, editContact(id){ S.form = { kind:'contact', orgId:S.open, id }; render(); },
   cancelForm(){ S.form = null; render(); }, saveMeeting, saveContact, deleteMeeting, deleteContact,
   openCo(id){ S.openCompany = id; render(); }, closeCo(){ S.openCompany = null; render(); },
