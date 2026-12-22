@@ -12,7 +12,7 @@ const S = {
   sub:'dir', type:'All', q:'', sort:{ key:'companies', dir:'desc' },
   cq:'', cStatus:'', cScreen:'', cSector:'', cSort:{ key:'name', dir:'asc' },
   open:null, openCompany:null, importState:null,
-  meetings:[], contacts:[], metOnly:false, form:null, addOrg:false, msg:'', busy:false,
+  meetings:[], contacts:[], metOnly:false, fState:'', fCity:'', cState:'', cCity:'', form:null, addOrg:false, msg:'', busy:false,
 };
 let root = null;
 
@@ -117,9 +117,11 @@ function emptyState(){
 /* Directory */
 function lastMeeting(id){ const m = (mtgByOrg.get(id)||[]).map(x=>x.meeting_date).filter(Boolean).sort(); return m.length ? m[m.length-1] : null; }
 const fmtDate = d => { if(!d) return '—'; const t = new Date(d+'T00:00:00'); return isNaN(t) ? d : t.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}); };
+const uniqSorted = arr => Array.from(new Set(arr.filter(Boolean))).sort((a,b)=>a.localeCompare(b));
+const selectOpts = (arr, cur, all) => `<option value="">${all}</option>`+arr.map(v=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(v)}</option>`).join('');
 function orgRows(){
   const counts = o => (linksByOrg.get(o.id)||[]).length;
-  let rows = S.orgs.filter(o=>(S.type==='All' || o.type===S.type) && (!S.metOnly || o.met));
+  let rows = S.orgs.filter(o=>(S.type==='All' || o.type===S.type) && (!S.metOnly || o.met) && (!S.fState || o.state===S.fState) && (!S.fCity || o.city===S.fCity));
   const q = S.q.trim().toLowerCase();
   if(q) rows = rows.filter(o=>[o.name,o.city,o.state,o.network,o.parent,o.firm_type,o.frn,o.reg_no].some(v=>String(v||'').toLowerCase().includes(q))
     || (linksByOrg.get(o.id)||[]).some(l=>(coById.get(l.company_id)?.name||'').toLowerCase().includes(q)));
@@ -139,6 +141,8 @@ function renderDirectory(){
       <td style="text-align:center" onclick="event.stopPropagation()"><input type="checkbox" ${o.met?'checked':''} title="Had a call / meeting" onchange="NetworkDirectory.setMet('${o.id}',this.checked)"></td>
       <td style="font-size:12px">${fmtDate(lastMeeting(o.id))}</td></tr>`;}).join('');
   return `<div class="toolbar"><input class="grow" placeholder="Search name, city, group, FRN or a company they work with…" value="${esc(S.q)}" oninput="NetworkDirectory.setQ(this.value)">${chips}
+      <select onchange="NetworkDirectory.setCF('fState',this.value)">${selectOpts(uniqSorted(S.orgs.map(o=>o.state)),S.fState,'All states')}</select>
+      <select onchange="NetworkDirectory.setCF('fCity',this.value)">${selectOpts(uniqSorted(S.orgs.filter(o=>!S.fState||o.state===S.fState).map(o=>o.city)),S.fCity,'All cities')}</select>
       <button class="btn ${S.metOnly?'btn-primary':'btn-ghost'} btn-sm" onclick="NetworkDirectory.toggleMetOnly()">✓ Met ${S.orgs.filter(o=>o.met).length}</button>
       <button class="btn btn-primary btn-sm" onclick="NetworkDirectory.showAdd()">+ Add organisation</button></div>
     <div class="table-wrap"><table><thead><tr>
@@ -156,6 +160,8 @@ function coRows(){
   if(S.cStatus) rows = rows.filter(c=>c.status===S.cStatus);
   if(S.cScreen) rows = rows.filter(c=>(c.screen||'')===(S.cScreen==='—'?'':S.cScreen));
   if(S.cSector) rows = rows.filter(c=>c.sector===S.cSector);
+  if(S.cState) rows = rows.filter(c=>c.state===S.cState);
+  if(S.cCity) rows = rows.filter(c=>c.city===S.cCity);
   const orgNames = (c,role)=>(linksByCo.get(c.id)||[]).filter(l=>l.role===role).map(l=>orgById.get(l.org_id)?.name).filter(Boolean).join(', ');
   return sortRows(rows, S.cSort, (c,k)=> k==='auditor' ? orgNames(c,'auditor') : k==='lms' ? orgNames(c,'lead_manager') : c[k]);
 }
@@ -174,6 +180,8 @@ function renderCompanies(){
   return `<div class="toolbar"><input class="grow" placeholder="Search company, sector, city, auditor or lead manager…" value="${esc(S.cq)}" oninput="NetworkDirectory.setCQ(this.value)">
       <select onchange="NetworkDirectory.setCF('cStatus',this.value)">${opts(uniq('status'),S.cStatus,'All statuses')}</select>
       <select onchange="NetworkDirectory.setCF('cScreen',this.value)"><option value="">All screens</option>${['PASS','WATCH','FAIL','—'].map(v=>`<option ${v===S.cScreen?'selected':''}>${v}</option>`).join('')}</select>
+      <select onchange="NetworkDirectory.setCF('cState',this.value)">${selectOpts(uniqSorted(S.companies.map(c=>c.state)),S.cState,'All states')}</select>
+      <select onchange="NetworkDirectory.setCF('cCity',this.value)">${selectOpts(uniqSorted(S.companies.filter(c=>!S.cState||c.state===S.cState).map(c=>c.city)),S.cCity,'All cities')}</select>
       <select onchange="NetworkDirectory.setCF('cSector',this.value)">${opts(uniq('sector'),S.cSector,'All sectors')}</select></div>
     <div class="table-wrap"><table><thead><tr>
       ${th('Company','name',S.cSort,'sortCo')}${th('Status','status',S.cSort,'sortCo')}${th('Sector','sector',S.cSort,'sortCo')}${th('Auditor','auditor',S.cSort,'sortCo')}${th('Lead managers','lms',S.cSort,'sortCo')}
@@ -496,7 +504,7 @@ window.NetworkDirectory = {
   setType(t){ S.type = t; render(); },
   setQ(v){ S.q = v; render(); const i = root.querySelector('input.grow'); if(i){ i.focus(); i.setSelectionRange(v.length,v.length); } },
   setCQ(v){ S.cq = v; render(); const i = root.querySelector('input.grow'); if(i){ i.focus(); i.setSelectionRange(v.length,v.length); } },
-  setCF(k,v){ S[k] = v; render(); },
+  setCF(k,v){ S[k] = v; if(k==='fState') S.fCity = ''; if(k==='cState') S.cCity = ''; render(); },
   sortDir(k){ S.sort = S.sort.key===k ? { key:k, dir:S.sort.dir==='asc'?'desc':'asc' } : { key:k, dir:(k==='companies'?'desc':'asc') }; render(); },
   sortCo(k){ S.cSort = S.cSort.key===k ? { key:k, dir:S.cSort.dir==='asc'?'desc':'asc' } : { key:k, dir:'asc' }; render(); },
   openOrg(id){ S.open = id; S.form = null; render(); }, closeOrg(){ S.open = null; S.form = null; render(); },
