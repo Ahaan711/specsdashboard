@@ -390,7 +390,7 @@
     <div class="table-wrap">
       <table id="leadsTable">
         <thead><tr>
-          <th>Sr</th><th>Company</th><th>Sector</th><th>Deal Type</th>
+          <th>Sr</th><th>Date</th><th>Company</th><th>Sector</th><th>Deal Type</th>
           <th>Primary</th><th>Referred By</th>
           <th class="num">Size (₹Cr)</th>
           <th>Rating</th>
@@ -665,6 +665,7 @@
   <h2><span>Add Lead</span><span class="x" onclick="closeModal('leadModal')">×</span></h2>
   <form id="leadForm" onsubmit="saveLead(event)">
     <div class="form-grid">
+      <div class="form-row"><label>Date <span style="font-weight:400;color:var(--muted);font-size:11px">(optional)</span></label><input type="date" name="leadDate" id="leadDateInput"></div>
       <div class="form-row"><label>Company / Client *</label><input name="company" id="leadCompanyInput" required onblur="autoSuggestSector(this.value)"></div>
       <div class="form-row"><label>Sector * <span id="sectorAiHint" style="font-weight:400;color:var(--muted);font-size:11px"></span></label><select name="sector" id="leadSectorSelect" required onchange="toggleOther(this,'sectorOther')">
         <option>Real Estate</option><option>Infrastructure</option><option>Corporate</option>
@@ -1608,6 +1609,12 @@ function filterLeads(){
     return true;
   });
 }
+// Optional lead date, stored as YYYY-MM-DD (blank for leads added before the field existed).
+function leadDateLabel(v){
+  if(!v || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return '<span style="color:var(--text-dim)">—</span>';
+  const [y,m,d] = v.split('-');
+  return `${d} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+m-1]||m} ${y}`;
+}
 function renderLeads(){
   const ls = filterLeads();
   // The unstaged group appears once any lead is stored without a rejection stage, whatever the filters are.
@@ -1615,7 +1622,7 @@ function renderLeads(){
     ...((state.leads||[]).some(l=>l.stage===UNSTAGED_REJECTED) ? [UNSTAGED_REJECTED] : []), 'Lost','Closed'];
   if(leadView==='table'){
     const tb = document.getElementById('leadsTbody');
-    if(!ls.length){tb.innerHTML='<tr><td colspan="11" class="empty">No leads. Click "+ Add Lead" to get started.</td></tr>'}
+    if(!ls.length){tb.innerHTML='<tr><td colspan="12" class="empty">No leads. Click "+ Add Lead" to get started.</td></tr>'}
     else tb.innerHTML = ls.map((l,i)=>{
       const refLine = l.referredBy ? `<b>${esc(l.referredBy)}</b>${l.referredContact?`<div style="font-size:11px;color:var(--text-dim)">${esc(l.referredContact)}</div>`:''}` : '—';
       const remarksTxt = (l.remarks||'').trim();
@@ -1624,6 +1631,7 @@ function renderLeads(){
       return `
       <tr>
         <td>${i+1}</td>
+        <td style="white-space:nowrap">${leadDateLabel(l.leadDate)}</td>
         <td><a href="#" onclick="event.preventDefault();openLeadDetail('${esc(l.id)}')" style="color:var(--accent,#4ea1ff);text-decoration:none;font-weight:600">${esc(l.company)}</a></td>
         <td>${esc(l.sector)}</td>
         <td>${esc(l.dealType)}</td>
@@ -2105,6 +2113,7 @@ function editLead(id){
   const sectorVal = sectorOpts.includes(l.sector) ? l.sector : 'Other';
   const dtVal = dtOpts.includes(l.dealType) ? l.dealType : 'Others';
   _setStageOptions(f.elements.stage, l.stage);
+  f.elements.leadDate.value = ''; // the form is not reset between edits, so a lead without a date must not inherit the last one
   for(const k of Object.keys(l)){ if(f.elements[k] && k!=='notes') f.elements[k].value = l[k]??'' }
   f.elements.sector.value = sectorVal;
   f.elements.dealType.value = dtVal;
