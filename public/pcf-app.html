@@ -108,6 +108,8 @@
   .table-wrap{overflow-x:auto;border-radius:8px;border:1px solid var(--border)}
   table{width:100%;border-collapse:collapse;font-size:13px}
   thead{background:var(--navy)}
+  th.sortable{cursor:pointer;user-select:none;white-space:nowrap}
+  th.sortable:hover{color:var(--text,#fff)}
   th{text-align:left;padding:11px 12px;font-weight:600;color:var(--text-dim);
     text-transform:uppercase;font-size:11px;letter-spacing:.5px;border-bottom:1px solid var(--border)}
   td{padding:11px 12px;border-bottom:1px solid var(--border);color:var(--text)}
@@ -390,11 +392,11 @@
     <div class="table-wrap">
       <table id="leadsTable">
         <thead><tr>
-          <th>Sr</th><th>Date</th><th>Company</th><th>Sector</th><th>Deal Type</th>
-          <th>Primary</th><th>Referred By</th>
-          <th class="num">Size (₹Cr)</th>
-          <th>Rating</th>
-          <th>Status</th><th>Remarks</th><th>Actions</th>
+          <th class="sortable" data-sort="sr" onclick="sortLeadsBy('sr')">Sr</th><th class="sortable" data-sort="leadDate" onclick="sortLeadsBy('leadDate')">Date</th><th class="sortable" data-sort="company" onclick="sortLeadsBy('company')">Company</th><th class="sortable" data-sort="sector" onclick="sortLeadsBy('sector')">Sector</th><th class="sortable" data-sort="dealType" onclick="sortLeadsBy('dealType')">Deal Type</th>
+          <th class="sortable" data-sort="primaryPerson" onclick="sortLeadsBy('primaryPerson')">Primary</th><th class="sortable" data-sort="referredBy" onclick="sortLeadsBy('referredBy')">Referred By</th>
+          <th class="num sortable" data-sort="size" onclick="sortLeadsBy('size')">Size (₹Cr)</th>
+          <th class="sortable" data-sort="creditRating" onclick="sortLeadsBy('creditRating')">Rating</th>
+          <th class="sortable" data-sort="stage" onclick="sortLeadsBy('stage')">Status</th><th class="sortable" data-sort="remarks" onclick="sortLeadsBy('remarks')">Remarks</th><th>Actions</th>
         </tr></thead>
         <tbody id="leadsTbody"></tbody>
       </table>
@@ -1560,6 +1562,42 @@ document.querySelectorAll('nav.tabs button').forEach(b=>{
    LEADS
    ========================================================= */
 let leadView = 'table';
+// Click a column heading to sort the leads table: first click ascending, second descending, third back to the original
+// order (Sr). Empty values always sink to the bottom. The choice is remembered on this browser only.
+let leadSort = (()=>{ try{ const v = JSON.parse(localStorage.getItem('ui_lead_sort')||'null'); if(v && v.key && (v.dir==='asc'||v.dir==='desc')) return v; }catch(_){ } return { key:'sr', dir:'asc' }; })();
+function sortLeadsBy(key){
+  if(key==='sr') leadSort = { key:'sr', dir:'asc' };
+  else if(leadSort.key!==key) leadSort = { key, dir:'asc' };
+  else if(leadSort.dir==='asc') leadSort = { key, dir:'desc' };
+  else leadSort = { key:'sr', dir:'asc' };
+  try{ localStorage.setItem('ui_lead_sort', JSON.stringify(leadSort)); }catch(_){ }
+  renderLeads();
+}
+function _sortedLeads(ls){
+  const { key, dir } = leadSort;
+  if(key==='sr') return ls;
+  const stageOrder = ['Active','Passive','Rejected – Stage 1','Rejected – Stage 2','Rejected – Stage 3',UNSTAGED_REJECTED,'Lost','Closed'];
+  const val = (l)=>{
+    if(key==='size') return (l.size===''||l.size==null||isNaN(+l.size)) ? null : +l.size;
+    if(key==='stage'){ const i = stageOrder.indexOf(l.stage); return i<0 ? null : i; }
+    const v = l[key]; return (v==null || String(v).trim()==='') ? null : String(v).trim().toLowerCase();
+  };
+  const sign = dir==='desc' ? -1 : 1;
+  return ls.map((l,i)=>({l,i,v:val(l)})).sort((a,b)=>{
+    if(a.v===null && b.v===null) return a.i-b.i;
+    if(a.v===null) return 1;
+    if(b.v===null) return -1;
+    const c = typeof a.v==='number' ? a.v-b.v : String(a.v).localeCompare(String(b.v), undefined, {numeric:true});
+    return c ? c*sign : a.i-b.i;
+  }).map(x=>x.l);
+}
+function _markSortHeaders(){
+  document.querySelectorAll('#leadsTable th.sortable').forEach(th=>{
+    const base = th.dataset.label || (th.dataset.label = th.textContent.replace(/[ ▲▼]+$/,''));
+    const on = th.dataset.sort===leadSort.key && leadSort.key!=='sr';
+    th.textContent = base + (on ? (leadSort.dir==='asc' ? ' ▲' : ' ▼') : '');
+  });
+}
 function setLeadView(v){
   leadView = v;
   document.getElementById('viewTable').classList.toggle('active', v==='table');
@@ -1616,7 +1654,8 @@ function leadDateLabel(v){
   return `${d} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+m-1]||m} ${y}`;
 }
 function renderLeads(){
-  const ls = filterLeads();
+  const ls = _sortedLeads(filterLeads());
+  _markSortHeaders();
   // The unstaged group appears once any lead is stored without a rejection stage, whatever the filters are.
   const stages = ['Active','Passive','Rejected – Stage 1','Rejected – Stage 2','Rejected – Stage 3',
     ...((state.leads||[]).some(l=>l.stage===UNSTAGED_REJECTED) ? [UNSTAGED_REJECTED] : []), 'Lost','Closed'];
