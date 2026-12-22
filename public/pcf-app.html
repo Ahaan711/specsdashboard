@@ -2179,7 +2179,18 @@ function _setStageOptions(sel, stored){
     sel.appendChild(o);
   }
 }
+// Hook for the Network Directory: opens the normal Add Lead form pre-filled, and reports the new lead's id once it is
+// saved. Nothing else in the directory writes to leads. Any other way of opening the form clears the callback.
+let _ndLeadSaved = null;
+function ndOpenNewLead(prefill, onSaved){
+  openLeadModal();
+  const f = document.getElementById('leadForm');
+  ['referredBy','leadDate'].forEach(k=>{ if(prefill && prefill[k] && f.elements[k]) f.elements[k].value = prefill[k]; });
+  if(prefill && prefill.note && f.elements.notes) f.elements.notes.value = prefill.note;
+  _ndLeadSaved = onSaved || null;
+}
 function openLeadModal(){
+  _ndLeadSaved = null;
   _setStageOptions(document.getElementById('leadForm').elements.stage, '');
   document.getElementById('leadForm').reset();
   document.getElementById('leadForm').id.value = '';
@@ -2200,6 +2211,7 @@ function openLeadModal(){
 }
 function editLead(id){
   const l = state.leads.find(x=>x.id===id); if(!l) return;
+  _ndLeadSaved = null;
   const f = document.getElementById('leadForm');
   refreshReferrerDatalist();
   const sectorOpts = ['Real Estate','Infrastructure','Corporate','SME','Specialty Finance','NBFC / Lending','Fintech','Consumer','Agritech','Healthcare','Logistics','EdTech','Manufacturing','Technology / SaaS','Renewable Energy','Other'];
@@ -2317,9 +2329,11 @@ async function saveLead(e){
   if(idx<0) state.leads.push(obj);
   else state.leads[idx] = {...state.leads[idx], ...obj};
   if(stageChanged) _lifecycleFollowStatus(state.leads.find(x=>x.id===obj.id), 'Status set to Closed');
+  const _ndCb = _ndLeadSaved; _ndLeadSaved = null;
   save(); closeModal('leadModal'); renderLeads();
   try{ renderRejected(); renderReevalBanner(); }catch(_){ }
   toast('Lead saved');
+  if(_ndCb){ try{ _ndCb(obj.id, state.leads.find(x=>x.id===obj.id)); }catch(e){ console.warn('[network] link callback', e); } }
 }
 
 async function _extractTextFromFile(file){
