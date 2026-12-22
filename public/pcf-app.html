@@ -337,6 +337,7 @@
   <button data-tab="leads" class="active">Leads Pipeline</button>
   <button data-tab="rejected">Rejected Companies</button>
   <button data-tab="arrangers">Arranger Analytics</button>
+  <button data-tab="network">Network Directory</button>
   <button data-tab="modeler">Deal Modeler & XIRR Calculator</button>
   <button data-tab="documents">Documents</button>
 </nav>
@@ -572,6 +573,8 @@
     <div style="font-size:11px;color:var(--text-dim);margin-top:8px">Typical size and Main sectors always use all of an arranger's leads, whatever the filters above say. Sectors are grouped into the standard list for this page only; your stored sectors are not changed. Spellings are grouped by firm automatically (for example "Yubi", "Anjali - Yubi" and "Vedant Kulkarni, Yubi" all count as Yubi). Direct, Spark (internal), existing portfolio companies and blank referrers are shown separately and not ranked as arrangers.</div>
   </div>
 </section>
+
+<section id="network" class="section"><div id="ndRoot"></div></section>
 
 <section id="modeler" class="section">
   <h1 class="page-title">Deal Modeler & XIRR Calculator</h1>
@@ -1593,6 +1596,7 @@ document.querySelectorAll('nav.tabs button').forEach(b=>{
     if(b.dataset.tab==='documents') renderDocuments();
     if(b.dataset.tab==='rejected') renderRejected();
     if(b.dataset.tab==='arrangers') renderArrangers();
+    if(b.dataset.tab==='network') openNetworkDirectory();
   });
 });
 
@@ -3830,6 +3834,23 @@ function arrProfileCard(firm, key, pr, leads){
   </div>`;
 }
 const ARR_TYPES = ['Arranger','Direct','Spark (internal)','Existing portfolio','Unknown'];
+// The Network Directory lives in its own file, loaded the first time its tab opens, so it can never delay or break
+// the Leads Pipeline code above.
+let _ndLoading = null;
+function openNetworkDirectory(){
+  if(window.NetworkDirectory){ window.NetworkDirectory.open(); return; }
+  if(!_ndLoading){
+    _ndLoading = new Promise((resolve, reject)=>{
+      const sc = document.createElement('script');
+      sc.src = 'network-directory.js'; sc.onload = resolve; sc.onerror = ()=>reject(new Error('Could not load the directory module'));
+      document.head.appendChild(sc);
+    });
+  }
+  _ndLoading.then(()=>window.NetworkDirectory.open()).catch(e=>{
+    _ndLoading = null;
+    const r = document.getElementById('ndRoot'); if(r) r.innerHTML = '<div class="card" style="color:var(--red-neg)">'+esc(e.message)+'</div>';
+  });
+}
 let _arrOpen = {};
 function toggleArrangerRow(key){ _arrOpen[key] = !_arrOpen[key]; renderArrangers(); }
 function renderArrangers(){
