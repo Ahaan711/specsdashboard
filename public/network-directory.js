@@ -148,7 +148,7 @@ function orgRows(){
   const q = S.q.trim().toLowerCase();
   if(q) rows = rows.filter(o=>[o.name,o.city,o.state,o.network,o.parent,o.firm_type].some(v=>String(v||'').toLowerCase().includes(q))
     || (linksByOrg.get(o.id)||[]).some(l=>(coById.get(l.company_id)?.name||'').toLowerCase().includes(q)));
-  return sortRows(rows, S.sort, (o,k)=> k==='companies' ? counts(o) : k==='group' ? (o.network||o.parent||'') : k==='met' ? (o.met?1:0) : k==='last' ? lastMeeting(o.id) : o[k]);
+  return sortRows(rows, S.sort, (o,k)=> k==='companies' ? counts(o) : k==='group' ? (o.network||o.parent||'') : k==='met' ? (o.met?1:0) : k==='last' ? lastMeeting(o.id) : k==='lastPerson' ? ((lastMeetingRec(o.id)||{}).their_attendees||'') : k==='lastUs' ? ((lastMeetingRec(o.id)||{}).our_attendees||'') : o[k]);
 }
 function renderDirectory(){
   const typeCounts = {}; S.orgs.forEach(o=>typeCounts[o.type]=(typeCounts[o.type]||0)+1);
@@ -162,15 +162,15 @@ function renderDirectory(){
       <td style="color:var(--text-dim);font-size:12px">${esc(o.network||o.parent||o.firm_type||'—')}</td>
       <td class="num"><b>${n||'—'}</b></td>
       <td style="text-align:center" onclick="event.stopPropagation()"><input type="checkbox" ${o.met?'checked':''} title="Had a call / meeting" onchange="NetworkDirectory.setMet('${o.id}',this.checked)"></td>
-      <td style="font-size:12px">${(()=>{ const m = lastMeetingRec(o.id); return m ? fmtDate(m.meeting_date)+(m.their_attendees?`<div style="color:var(--text-dim)">${esc(m.their_attendees)}</div>`:'') : '—'; })()}</td></tr>`;}).join('');
+      ${(()=>{ const m = lastMeetingRec(o.id); return m ? `<td style="font-size:12px;white-space:nowrap">${fmtDate(m.meeting_date)}</td><td style="font-size:12px">${esc(m.their_attendees||'—')}</td><td style="font-size:12px">${esc(m.our_attendees||'—')}</td>` : '<td>—</td><td>—</td><td>—</td>'; })()}</tr>`;}).join('');
   return `<div class="toolbar"><input class="grow" placeholder="Search name, city, group or a company they work with…" value="${esc(S.q)}" oninput="NetworkDirectory.setQ(this.value)">${chips}
       <select onchange="NetworkDirectory.setCF('fState',this.value)">${selectOpts(uniqSorted(S.orgs.map(o=>o.state)),S.fState,'All states')}</select>
       <select onchange="NetworkDirectory.setCF('fCity',this.value)">${selectOpts(uniqSorted(S.orgs.filter(o=>!S.fState||o.state===S.fState).map(o=>o.city)),S.fCity,'All cities')}</select>
       <button class="btn ${S.metOnly?'btn-primary':'btn-ghost'} btn-sm" onclick="NetworkDirectory.toggleMetOnly()">✓ Met ${S.orgs.filter(o=>o.met).length}</button>
       <button class="btn btn-primary btn-sm" onclick="NetworkDirectory.showAdd()">+ Add organisation</button></div>
     <div class="table-wrap"><table><thead><tr>
-      ${th('Name','name',S.sort,'sortDir')}${th('Type','type',S.sort,'sortDir')}${th('City','city',S.sort,'sortDir')}${th('Group / network','group',S.sort,'sortDir')}${th('Companies','companies',S.sort,'sortDir',true)}${th('Met','met',S.sort,'sortDir')}${th('Last meeting','last',S.sort,'sortDir')}
-    </tr></thead><tbody>${tr || '<tr><td colspan="7" class="empty">No matches.</td></tr>'}</tbody></table></div>
+      ${th('Name','name',S.sort,'sortDir')}${th('Type','type',S.sort,'sortDir')}${th('City','city',S.sort,'sortDir')}${th('Group / network','group',S.sort,'sortDir')}${th('Companies','companies',S.sort,'sortDir',true)}${th('Met','met',S.sort,'sortDir')}${th('Last meeting','last',S.sort,'sortDir')}${th('Person met','lastPerson',S.sort,'sortDir')}${th('Who from Spark','lastUs',S.sort,'sortDir')}
+    </tr></thead><tbody>${tr || '<tr><td colspan="9" class="empty">No matches.</td></tr>'}</tbody></table></div>
     <div style="font-size:11px;color:var(--text-dim);margin-top:8px">${rows.length} of ${S.orgs.length} organisations. "Companies" is how many companies in the Companies sheet they audit or lead-manage. Tick "Met" once you've had a call or meeting; logging a meeting ticks it for you. Click a row for the full profile.</div>`;
 }
 
@@ -229,7 +229,7 @@ function meetingForm(o){
   return `<div class="card" style="margin-bottom:10px"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
     ${field('Date met',`<input id="mfDate" type="date" ${inp} value="${m?esc(m.meeting_date||''):today()}">`)}
     ${field('Follow-up date (optional)',`<input id="mfFollow" type="date" ${inp} value="${v('follow_up_date')}">`)}
-    ${field('Who from us',`<input id="mfUs" ${inp} value="${v('our_attendees')}" placeholder="e.g. Ahaan, Saurabh">`)}
+    ${field('Who from Spark',`<input id="mfUs" ${inp} value="${v('our_attendees')}" placeholder="e.g. Ahaan, Saurabh">`)}
     ${field('Person met (name, role)',`<input id="mfThem" ${inp} value="${v('their_attendees')}" placeholder="e.g. Raj Mehta, CFO">`)}
     ${field('Notes',`<textarea id="mfNotes" rows="4" ${inp}>${v('notes')}</textarea>`,true)}
     ${field('Next steps',`<textarea id="mfNext" rows="2" ${inp}>${v('next_steps')}</textarea>`,true)}
@@ -261,8 +261,8 @@ function renderAddOrg(){
       ${field('Our assessment',`<textarea id="aoAssess" rows="3" ${inp}>${v('assessment')}</textarea>`,true)}
       ${field('About them',`<textarea id="aoNotes" rows="3" ${inp}>${esc(o&&o.extra&&o.extra.about||'')}</textarea>`,true)}
     </div>
-    ${o?'':`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)"><div style="font-size:12px;color:var(--text-dim);margin-bottom:8px">Have you met them? Fill these in and the meeting is logged and "Met" is ticked for you.</div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">${field('Person met (name, role)',`<input id="aoPerson" ${inp} placeholder="e.g. Raj Mehta, CFO">`)}${field('Date met',`<input id="aoMetDate" type="date" ${inp}>`)}</div></div>`}
+    ${o?'':`<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)"><div style="font-size:12px;color:var(--text-dim);margin-bottom:8px">Have you met them? Fill any of these in and the meeting is logged and "Met" is ticked for you.</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">${field('Person met (name, role)',`<input id="aoPerson" ${inp} placeholder="e.g. Raj Mehta, CFO">`)}${field('Who from Spark',`<input id="aoUs" ${inp} placeholder="e.g. Ahaan, Saurabh">`)}${field('Date met',`<input id="aoMetDate" type="date" ${inp}>`)}</div></div>`}
     <div style="font-size:11px;color:var(--text-dim);margin-top:8px">Deals they've done or sent us, meetings and contacts are added from the profile after saving.</div>
     <div style="margin-top:12px;display:flex;gap:8px"><button class="btn btn-primary" ${S.busy?'disabled':''} onclick="NetworkDirectory.saveOrg()">${o?'Save':'Add'}</button><button class="btn btn-ghost" onclick="NetworkDirectory.hideAdd()">Cancel</button></div>
   </div></div>`;
@@ -299,7 +299,7 @@ function renderOrgModal(){
   const mtList = mt.map(m=>`<div class="card" style="margin-bottom:8px;padding:12px">
       <div style="display:flex;justify-content:space-between;gap:8px"><b>${fmtDate(m.meeting_date)}</b>
         <span style="font-size:12px"><a href="#" onclick="event.preventDefault();NetworkDirectory.editMeeting('${m.id}')">Edit</a> &nbsp; <a href="#" onclick="event.preventDefault();NetworkDirectory.deleteMeeting('${m.id}')" style="color:var(--red-neg)">Delete</a></span></div>
-      <div style="font-size:12px;color:var(--text-dim);margin:2px 0 6px">${m.our_attendees?'From us: '+esc(m.our_attendees):''}${m.our_attendees&&m.their_attendees?' &nbsp;·&nbsp; ':''}${m.their_attendees?'Met: '+esc(m.their_attendees):''}</div>
+      <div style="font-size:12px;color:var(--text-dim);margin:2px 0 6px">${m.our_attendees?'From Spark: '+esc(m.our_attendees):''}${m.our_attendees&&m.their_attendees?' &nbsp;·&nbsp; ':''}${m.their_attendees?'Met: '+esc(m.their_attendees):''}</div>
       ${m.notes?`<div style="white-space:pre-wrap;font-size:13px">${esc(m.notes)}</div>`:''}
       ${m.next_steps?`<div style="white-space:pre-wrap;font-size:13px;margin-top:6px"><span style="color:var(--text-dim)">Next steps:</span> ${esc(m.next_steps)}</div>`:''}
       ${m.follow_up_date?`<div style="font-size:12px;margin-top:6px;color:var(--amber)">Follow up by ${fmtDate(m.follow_up_date)}</div>`:''}</div>`).join('');
@@ -508,10 +508,10 @@ async function saveOrg(){
       row.extra = { about:txt($v('aoNotes')) }; row.source = 'manual';
       const { data, error } = await _sb.from('nd_orgs').insert(row).select().single(); if(error) throw error;
       S.orgs.push(data); index(); S.addOrg = false; S.open = data.id; S.type = 'All'; S.q = '';
-      const person = txt($v('aoPerson')), metDate = $v('aoMetDate');
-      if(person || metDate){                                   // first meeting, logged together with the organisation
+      const person = txt($v('aoPerson')), spark = txt($v('aoUs')), metDate = $v('aoMetDate');
+      if(person || spark || metDate){                                   // first meeting, logged together with the organisation
         try{
-          const { data:m, error:me } = await _sb.from('nd_meetings').insert({ org_id:data.id, meeting_date:metDate||today(), their_attendees:person }).select().single(); if(me) throw me;
+          const { data:m, error:me } = await _sb.from('nd_meetings').insert({ org_id:data.id, meeting_date:metDate||today(), their_attendees:person, our_attendees:spark }).select().single(); if(me) throw me;
           S.meetings.push(m); index(); await ensureMet(data.id);
         }catch(e){ console.warn('[network] first meeting', e); S.msg = 'The organisation was added, but the meeting could not be saved. Please log it from the profile.'; }
       }
