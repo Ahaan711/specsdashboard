@@ -487,10 +487,7 @@
   <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:14px">
     <div>
       <h1 class="page-title">Rejected Companies</h1>
-      <div class="page-sub">Track passed deals, monitor market activity, surface re-evaluation candidates</div>
-    </div>
-    <div style="display:flex;gap:8px">
-      <button class="btn btn-ghost" onclick="refreshAllMarketNews()" title="Pull fresh news for every rejected company">↻ Refresh All News</button>
+      <div class="page-sub">Track passed deals, see what we say no to and why, and surface re-evaluation candidates</div>
     </div>
   </div>
 
@@ -503,8 +500,10 @@
     <button data-rs="Rejected – Stage 3" onclick="setRejSubtab('Rejected – Stage 3')">Stage 3 <span class="count" id="rsCnt3">0</span></button>
     <button data-rs="Rejected" onclick="setRejSubtab('Rejected')">Rejected - unstaged <span class="count" id="rsCntUn">0</span></button>
     <button data-rs="reeval" onclick="setRejSubtab('reeval')">Re-evaluate Queue <span class="count" id="rsCntRe">0</span></button>
+    <button data-rs="analytics" onclick="setRejSubtab('analytics')">Analytics</button>
   </div>
 
+  <div id="rejListView">
   <div class="toolbar">
     <input id="rejSearch" placeholder="Search company..." class="grow" oninput="renderRejected()">
     <select id="rejFilterSector" onchange="renderRejected()">
@@ -536,6 +535,25 @@
   </div>
 
   <div id="rejGrid" class="rej-grid"></div>
+  </div>
+
+  <div id="rejAnalytics" style="display:none">
+    <div id="rjaNote" style="font-size:12px;color:var(--text-dim);margin-bottom:12px"></div>
+    <div id="rjaCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px"></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;margin-bottom:16px">
+      <div class="card"><h3>Rejections by sector</h3><div style="position:relative;height:300px"><canvas id="rjaSectorChart"></canvas></div></div>
+      <div class="card"><h3>Rejection rate by sector <span style="text-transform:none;letter-spacing:0;font-weight:400">— rejected ÷ all leads in that sector</span></h3><div id="rjaSectorTable" class="table-wrap"></div></div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;margin-bottom:16px">
+      <div class="card"><h3>Rejections by source</h3><div style="position:relative;height:300px"><canvas id="rjaSourceChart"></canvas></div></div>
+      <div class="card"><h3>Rejection rate by source <span style="text-transform:none;letter-spacing:0;font-weight:400">— * means fewer than 5 leads</span></h3><div id="rjaSourceTable" class="table-wrap"></div></div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;margin-bottom:16px">
+      <div class="card"><h3>Why we said no <span id="rjaReasonNote" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h3><div style="position:relative;height:300px"><canvas id="rjaReasonChart"></canvas></div></div>
+      <div class="card"><h3>Size: rejected vs the rest <span id="rjaSizeNote" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h3><div style="position:relative;height:300px"><canvas id="rjaSizeChart"></canvas></div></div>
+    </div>
+    <div class="card"><h3>Rejections per month <span id="rjaMonthNote" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h3><div style="position:relative;height:260px"><canvas id="rjaMonthChart"></canvas></div></div>
+  </div>
 </section>
 
 <!-- ============ MODELER ============ -->
@@ -1033,11 +1051,6 @@ let _cloudPushInFlight = false;
 let _cloudPullInFlight = false;
 let _cloudRetryTimer = null;
 let _cloudPollTimer = null;
-let _marketNewsInFlight = new Set();
-// Which Market Activity cards are open is this browser's view state, not part of the lead, so it is not saved or
-// synced (PT-25).
-const _marketExpandedIds = new Set();
-let _marketNewsFailedAt = new Map();
 let _creditsWarned = false;
 function _stateSnapshot(){
   return { leads:state.leads, deals:state.deals, cashflows:state.cashflows,
@@ -3947,7 +3960,7 @@ function renderArrangers(){
 }
 
 /* =========================================================
-   REJECTED COMPANIES — section, market activity, re-evaluate
+   REJECTED COMPANIES — cards, re-evaluate queue, analytics
    ========================================================= */
 let _rejSubtab = 'all';
 function setRejSubtab(s){ _rejSubtab = s;
@@ -3966,7 +3979,7 @@ function _rejList(){
   const cutoff = dr ? Date.now() - (+dr)*86400000 : 0;
   let arr = (state.leads||[]).filter(_isRejected);
   if(_rejSubtab==='reeval') arr = arr.filter(l=>l.reevaluateFlag);
-  else if(_rejSubtab!=='all') arr = arr.filter(l=>l.stage===_rejSubtab);
+  else if(_rejSubtab!=='all' && _rejSubtab!=='analytics') arr = arr.filter(l=>l.stage===_rejSubtab);
   arr = arr.filter(l=>{
     if(q && !(l.company||'').toLowerCase().includes(q)) return false;
     if(sec && l.sector!==sec) return false;
@@ -3991,60 +4004,38 @@ function renderRejected(){
   if(c('rsCnt3')) c('rsCnt3').textContent = all.filter(l=>l.stage==='Rejected – Stage 3').length;
   if(c('rsCntUn')) c('rsCntUn').textContent = all.filter(l=>l.stage===UNSTAGED_REJECTED).length;
   if(c('rsCntRe')) c('rsCntRe').textContent = all.filter(l=>l.reevaluateFlag).length;
+  const analytics = _rejSubtab==='analytics';
+  if(c('rejListView')) c('rejListView').style.display = analytics ? 'none' : '';
+  if(c('rejAnalytics')) c('rejAnalytics').style.display = analytics ? '' : 'none';
   // banner inside rejected page
   const reCount = all.filter(l=>l.reevaluateFlag).length;
   const banner = document.getElementById('reevalBanner');
   if(banner){
-    banner.innerHTML = reCount ? `<div class="reeval-banner"><div>⚑ <b>${reCount}</b> compan${reCount===1?'y is':'ies are'} flagged for re-evaluation based on market activity.</div><button class="btn btn-ghost btn-sm" onclick="setRejSubtab('reeval')">View Queue →</button></div>` : '';
+    banner.innerHTML = reCount && !analytics ? `<div class="reeval-banner"><div>⚑ <b>${reCount}</b> compan${reCount===1?'y is':'ies are'} flagged for re-evaluation.</div><button class="btn btn-ghost btn-sm" onclick="setRejSubtab('reeval')">View Queue →</button></div>` : '';
   }
+  if(analytics){ renderRejAnalytics(); return; }
   const grid = document.getElementById('rejGrid');
   if(!grid) return;
   const items = _rejList();
   if(!items.length){ grid.innerHTML = '<div class="empty" style="grid-column:1/-1">No rejected companies match these filters.</div>'; return; }
   grid.innerHTML = items.map(l=>_renderRejCard(l)).join('');
-  // auto-fetch news for cards that haven't been refreshed in 7 days
-  // (skip if already in flight, or if it failed within the last 6h — see
-  // fetchMarketNews. Without this guard, every render of this tab re-fired
-  // a fetch for every stale company, and a persistent failure — e.g. AI
-  // credits exhausted — meant it never stopped retrying.)
-  items.forEach(l=>{
-    const last = l.marketNewsFetchedAt ? new Date(l.marketNewsFetchedAt).getTime() : 0;
-    const lastFail = _marketNewsFailedAt.get(l.id) || 0;
-    const stale = Date.now() - last > 7*86400000;
-    const recentlyFailed = Date.now() - lastFail < 6*3600000;
-    if(stale && !recentlyFailed && !_marketNewsInFlight.has(l.id)){ fetchMarketNews(l.id, true); }
-  });
 }
 function _renderRejCard(l){
   const sn = _rejStageNum(l.stage);
   const stageBadgeCls = sn===1?'rej-stage-1':sn===2?'rej-stage-2':sn===3?'rej-stage-3':'rej-stage-unstaged';
   const dateAdded = l.rejectedAt ? new Date(l.rejectedAt).toLocaleDateString() : 'date unknown';
-  const news = Array.isArray(l.marketNews) ? l.marketNews : [];
-  const lastFetched = l.marketNewsFetchedAt ? new Date(l.marketNewsFetchedAt).toLocaleDateString() : 'never';
-  const expanded = _marketExpandedIds.has(l.id);
-  const investors = (l.coInvestors||[]).filter(Boolean);
+  const src = referrerSource(l.referredBy);
+  const via = src.type==='Unknown' ? '' : `·<span>via ${esc(src.firm)}</span>`;
   return `<div class="rej-card ${l.reevaluateFlag?'flagged':''}">
     <div class="rc-head">
       <div>
         <div class="rc-name" onclick="openLeadDetail('${esc(l.id)}')">${esc(l.company)}${l.reevaluateFlag?' <span title="Flagged for re-evaluation">⚑</span>':''}</div>
-        <div class="rc-meta"><span>${esc(l.sector||'—')}</span>·<span>Added: ${esc(dateAdded)}</span>${l.size?`·<span>₹${fmt(l.size)} Cr</span>`:''}</div>
+        <div class="rc-meta"><span>${esc(l.sector||'—')}</span>·<span>Added: ${esc(dateAdded)}</span>${l.size?`·<span>₹${fmt(l.size)} Cr</span>`:''}${via}</div>
       </div>
       <span class="badge ${stageBadgeCls}">${esc(l.stage===UNSTAGED_REJECTED ? 'Unstaged' : l.stage.replace('Rejected – ',''))}</span>
     </div>
     <div class="rej-reason"><b style="color:var(--text-dim);font-size:10px;text-transform:uppercase;letter-spacing:.05em">Reason</b><div style="margin-top:3px;white-space:pre-wrap">${esc(l.rejectionReason||l.remarks||'No reason captured.')}</div>
-      <div style="font-size:10.5px;color:var(--text-dim);margin-top:6px">By <b>${esc(l.rejectedBy||'—')}</b></div>
-    </div>
-    <div class="rej-collapse">
-      <div class="ttl" onclick="toggleMarketActivity('${esc(l.id)}')">📡 Market Activity <span style="font-weight:400;text-transform:none;letter-spacing:0">${expanded?'▾':'▸'} <span style="color:var(--text-dim)">${news.length} item${news.length===1?'':'s'} · updated ${esc(lastFetched)}</span></span></div>
-      ${expanded ? `
-        <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
-          <button class="btn btn-ghost btn-sm" onclick="fetchMarketNews('${esc(l.id)}', false)">↻ Refresh News</button>
-          <button class="btn btn-ghost btn-sm" onclick="addManualNews('${esc(l.id)}')">+ Manual Entry</button>
-          <button class="btn btn-ghost btn-sm" onclick="addCoInvestor('${esc(l.id)}')">+ Co-investor</button>
-        </div>
-        ${investors.length?`<div style="margin-top:8px;font-size:11.5px"><b style="color:var(--text-dim)">Co-investors:</b> ${investors.map((i,idx)=>`<span style="background:rgba(255,255,255,.06);padding:2px 7px;border-radius:10px;margin:2px 4px 2px 0;display:inline-block">${esc(i)} <span style="cursor:pointer;color:var(--text-dim)" onclick="removeCoInvestor('${esc(l.id)}',${idx})">×</span></span>`).join('')}</div>`:''}
-        <div class="rej-newslist" id="news_${esc(l.id)}">${_renderNewsList(news)}</div>
-      ` : ''}
+      ${l.rejectedBy?`<div style="font-size:10.5px;color:var(--text-dim);margin-top:6px">By <b>${esc(l.rejectedBy)}</b></div>`:''}
     </div>
     <div class="rej-actions">
       <button class="btn ${l.reevaluateFlag?'btn-primary':'btn-ghost'} btn-sm" onclick="toggleReevaluate('${esc(l.id)}')">${l.reevaluateFlag?'⚑ Flagged':'⚐ Flag for Re-evaluate'}</button>
@@ -4053,86 +4044,103 @@ function _renderRejCard(l){
     </div>
   </div>`;
 }
-function _renderNewsList(news){
-  if(!news || !news.length) return '<div style="font-size:12px;color:var(--text-dim);padding:6px">No recent fundraising activity detected.</div>';
-  return news.map(n=>`<div class="news-card">
-    <div class="nh">${n.url?`<a href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.headline)}</a>`:esc(n.headline)}</div>
-    <div class="nm"><span>${esc(n.source||'')}</span>${n.date?`<span>· ${esc(n.date)}</span>`:''}${n.investors&&n.investors.length?`<span>· Investors: ${esc(n.investors.join(', '))}</span>`:''}${n.manual?'<span>· manual</span>':''}</div>
-  </div>`).join('');
-}
-function toggleMarketActivity(id){
-  if(_marketExpandedIds.has(id)) _marketExpandedIds.delete(id); else _marketExpandedIds.add(id);
-  renderRejected();
-}
 function toggleReevaluate(id){
   const l = state.leads.find(x=>x.id===id); if(!l) return;
   l.reevaluateFlag = !l.reevaluateFlag;
   l.notesLog = l.notesLog||[]; l.notesLog.push({ts:new Date().toISOString(), text:`Re-evaluate flag ${l.reevaluateFlag?'SET':'cleared'}`});
   touch(l); save(); renderRejected(); renderReevalBanner();
 }
-async function fetchMarketNews(id, silent){
-  const l = state.leads.find(x=>x.id===id); if(!l) return;
-  if(_marketNewsInFlight.has(id)) return;
-  _marketNewsInFlight.add(id);
-  if(!silent) toast('Fetching news for '+l.company+'…');
-  try{
-    const r = await fetch(`${SUPABASE_URL}/functions/v1/fetch-market-news`, {
-      method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${SUPABASE_ANON_KEY}`},
-      body: JSON.stringify({ company: l.company })
-    });
-    if(!r.ok){
-      _marketNewsFailedAt.set(id, Date.now());
-      if(r.status === 402){
-        if(!_creditsWarned){ _creditsWarned = true; toast('⚠ AI credits exhausted — market news paused until you top up Lovable AI credits.'); }
-      } else if(!silent){ toast('News fetch failed'); }
-      return;
-    }
-    const data = await r.json();
-    const fetched = (data.news||[]).map(n=>({...n, manual:false}));
-    // merge with manual entries
-    const manual = (l.marketNews||[]).filter(n=>n.manual);
-    l.marketNews = [...fetched, ...manual].sort((a,b)=> (b.date||'').localeCompare(a.date||''));
-    l.marketNewsFetchedAt = new Date().toISOString();
-    _marketNewsFailedAt.delete(id);
-    // auto-extract co-investors
-    const inv = new Set(l.coInvestors||[]);
-    fetched.forEach(n=>(n.investors||[]).forEach(i=>i && inv.add(i)));
-    l.coInvestors = [...inv];
-    touch(l); save(); renderRejected();
-    if(!silent) toast('News updated');
-  }catch(e){ console.error(e); _marketNewsFailedAt.set(id, Date.now()); if(!silent) toast('News fetch error'); }
-  finally{ _marketNewsInFlight.delete(id); }
-}
-async function refreshAllMarketNews(){
-  const items = (state.leads||[]).filter(_isRejected);
-  if(!items.length){ toast('No rejected companies'); return; }
-  toast(`Refreshing news for ${items.length} compan${items.length===1?'y':'ies'}…`);
-  for(const l of items){ await fetchMarketNews(l.id, true); }
-  toast('Refresh complete');
-}
-function addManualNews(id){
-  const l = state.leads.find(x=>x.id===id); if(!l) return;
-  const headline = window.prompt('News headline:'); if(!headline) return;
-  const date = window.prompt('Date (YYYY-MM-DD):', new Date().toISOString().slice(0,10)); if(!date) return;
-  const url = window.prompt('Source URL:','')||'';
-  let source = ''; try{ source = url ? new URL(url).hostname.replace('www.','') : ''; }catch(_){ source = ''; }
-  l.marketNews = l.marketNews||[];
-  l.marketNews.unshift({ headline, date, url, source, manual:true, investors:[] });
-  touch(l); save(); renderRejected();
-}
-function addCoInvestor(id){
-  const l = state.leads.find(x=>x.id===id); if(!l) return;
-  const name = window.prompt('Co-investor / lead investor name:'); if(!name) return;
-  const round = window.prompt('Round details (optional, e.g. "Series C, ₹200 Cr, Mar 2025"):','')||'';
-  l.coInvestors = l.coInvestors||[];
-  l.coInvestors.push(round ? `${name} (${round})` : name);
-  l.notesLog = l.notesLog||[]; l.notesLog.push({ts:new Date().toISOString(), text:`Co-investor logged: ${name}${round?` — ${round}`:''}`});
-  touch(l); save(); renderRejected();
-}
-function removeCoInvestor(id, idx){
-  const l = state.leads.find(x=>x.id===id); if(!l) return;
-  if(!l.coInvestors) return;
-  l.coInvestors.splice(idx,1); touch(l); save(); renderRejected();
+
+/* ---- Rejected analytics (display only; calculated from the leads on screen, nothing is saved) ---- */
+// The reason is the lead's rejection reason, or its remarks. A note can match more than one theme.
+const REJ_REASON_THEMES = [
+  ['Valuation / pricing', /valuation|pricing|\bprice|\brate\b|yield|expensive|returns?\b|\broi\b|\birr\b/i],
+  ['Promoter / governance', /promoter|governance|fraud|litigat|integrity|reputation|background|related.?party|red flag|qualified|nclt|wilful|default history|management/i],
+  ['Financials / leverage', /leverage|\bdebt\b|dscr|coverage|loss|ebitda|margin|cash.?flow|financials?|net.?worth|\bnpa|asset quality|revenue|profit/i],
+  ['Size / ticket', /too small|too large|too big|\bsmall\b|ticket|\bsize\b|minimum|quantum/i],
+  ['Sector / mandate fit', /sector|mandate|not (a )?fit|out of scope|policy|focus|industry|not our|vertical/i],
+  ['Security / collateral', /security|collateral|mortgage|charge\b|guarantee|\bland\b|asset cover/i],
+  ['Avoid / passed by a team member', /avoid|said by|passed by|not interested|declined|no interest|\bpass\b/i],
+];
+function rejReasonText(l){ return String(l.rejectionReason||l.remarks||'').trim(); }
+function rejMedian(vals){ const a = vals.slice().sort((x,y)=>x-y); if(!a.length) return null; const m = a.length>>1; return a.length%2 ? a[m] : (a[m-1]+a[m])/2; }
+function renderRejAnalytics(){
+  const leads = state.leads||[];
+  const rej = leads.filter(_isRejected);
+  const rest = leads.filter(l=>!_isRejected(l));
+  const note = document.getElementById('rjaNote'); if(!note) return;
+  const card = (label, val, sub)=>`<div class="card" style="padding:14px"><div style="font-size:11px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.5px">${esc(label)}</div><div style="font-size:26px;font-weight:700;margin-top:4px">${val}</div><div style="font-size:11px;color:var(--text-dim);margin-top:2px">${sub||'&nbsp;'}</div></div>`;
+  if(!rej.length){
+    note.textContent = '';
+    document.getElementById('rjaCards').innerHTML = '<div class="empty" style="grid-column:1/-1">No rejected companies yet, so there is nothing to analyse.</div>';
+    ['rjaSectorTable','rjaSourceTable'].forEach(id=>document.getElementById(id).innerHTML='');
+    ['rjaSectorChart','rjaSourceChart','rjaReasonChart','rjaSizeChart','rjaMonthChart'].forEach(id=>{ if(chartInstances[id]){ chartInstances[id].destroy(); delete chartInstances[id]; } });
+    return;
+  }
+  const pctOf = (n,d)=>d ? Math.round(n*100/d) : 0;
+  const withReason = rej.filter(l=>rejReasonText(l)).length;
+  const withDate = rej.filter(l=>l.rejectedAt).length;
+  const sizes = rej.map(l=>arrNum(l.size)).filter(v=>v!==null);
+  const med = rejMedian(sizes);
+  note.textContent = 'Calculated live from your leads. Rejection reasons come from each lead\'s remarks; companies with no reason, size, date or source are counted as "not stated" rather than guessed.';
+  document.getElementById('rjaCards').innerHTML =
+    card('Rejected', rej.length, `${pctOf(rej.length, leads.length)}% of all ${leads.length} leads`) +
+    card('Stage 1', rej.filter(l=>l.stage==='Rejected – Stage 1').length, 'passed early') +
+    card('Stage 2', rej.filter(l=>l.stage==='Rejected – Stage 2').length, 'passed after review') +
+    card('Stage 3', rej.filter(l=>l.stage==='Rejected – Stage 3').length, 'passed late') +
+    card('Unstaged', rej.filter(l=>l.stage===UNSTAGED_REJECTED).length, 'stage not recorded') +
+    card('Typical size', med===null ? '—' : '₹'+fmt(Math.round(med))+' Cr', `median of ${sizes.length} with a size`) +
+    card('Reason recorded', pctOf(withReason, rej.length)+'%', `${withReason} of ${rej.length}`);
+
+  // --- by sector ---
+  const secs = new Map();
+  leads.forEach(l=>{ const k = arrSector(l.sector); const o = secs.get(k) || { name:k, total:0, rej:0 }; o.total++; if(_isRejected(l)) o.rej++; secs.set(k,o); });
+  const secRows = [...secs.values()].filter(r=>r.rej).sort((a,b)=>b.rej-a.rej || a.name.localeCompare(b.name));
+  const rateCell = r => `${pctOf(r.rej,r.total)}%${r.total<5?' *':''}`;
+  const tbl = (head, rows, nameKey)=>`<table><thead><tr><th>${head}</th><th class="num">All leads</th><th class="num">Rejected</th><th class="num">Rate</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}</td><td class="num">${r.total}</td><td class="num"><b>${r.rej}</b></td><td class="num">${rateCell(r)}</td></tr>`).join('')}</tbody></table>`;
+  const secByRate = secRows.slice().sort((a,b)=>pctOf(b.rej,b.total)-pctOf(a.rej,a.total) || b.rej-a.rej);
+  document.getElementById('rjaSectorTable').innerHTML = tbl('Sector', secByRate);
+  const barOpts = (horizontal)=>({ indexAxis: horizontal?'y':'x', responsive:true, maintainAspectRatio:false, plugins:{ legend:{ display:false } },
+    scales:{ x:{ beginAtZero:true, ticks:{ color:'#9FB1C7', precision:0 }, grid:{ color:'rgba(255,255,255,.05)' } }, y:{ ticks:{ color:'#9FB1C7' }, grid:{ display:false } } } });
+  chart('rjaSectorChart', { type:'bar', data:{ labels:secRows.map(r=>r.name), datasets:[{ label:'Rejected', data:secRows.map(r=>r.rej), backgroundColor:'#FF7553' }] }, options:barOpts(true) });
+
+  // --- by source (arranger firms, plus Direct / internal / existing / unknown) ---
+  const srcs = new Map();
+  leads.forEach(l=>{ const sr = referrerSource(l.referredBy); const k = sr.firm.toLowerCase(); const o = srcs.get(k) || { name:sr.firm, total:0, rej:0 }; o.total++; if(_isRejected(l)) o.rej++; srcs.set(k,o); });
+  const srcRows = [...srcs.values()].filter(r=>r.rej).sort((a,b)=>b.rej-a.rej || a.name.localeCompare(b.name));
+  const top = srcRows.slice(0,12);
+  document.getElementById('rjaSourceTable').innerHTML = tbl('Source', top.slice().sort((a,b)=>pctOf(b.rej,b.total)-pctOf(a.rej,a.total) || b.rej-a.rej));
+  chart('rjaSourceChart', { type:'bar', data:{ labels:top.map(r=>r.name), datasets:[{ label:'Rejected', data:top.map(r=>r.rej), backgroundColor:'#284F70' }] }, options:barOpts(true) });
+
+  // --- reasons ---
+  const themeCount = new Map(REJ_REASON_THEMES.map(([n])=>[n,0])); let other = 0;
+  rej.forEach(l=>{ const t = rejReasonText(l); if(!t) return; let hit = false;
+    REJ_REASON_THEMES.forEach(([n,re])=>{ if(re.test(t)){ themeCount.set(n, themeCount.get(n)+1); hit = true; } });
+    if(!hit) other++; });
+  const rl = [...themeCount.entries()].filter(([,v])=>v).sort((a,b)=>b[1]-a[1]);
+  if(other) rl.push(['Other reason', other]);
+  rl.push(['No reason recorded', rej.length - withReason]);
+  document.getElementById('rjaReasonNote').textContent = `— ${withReason} of ${rej.length} have a reason; a note can fit several themes`;
+  chart('rjaReasonChart', { type:'bar', data:{ labels:rl.map(x=>x[0]), datasets:[{ label:'Companies', data:rl.map(x=>x[1]), backgroundColor:rl.map(x=>x[0]==='No reason recorded'?'#7D8590':'#DAA06D') }] }, options:barOpts(true) });
+
+  // --- size ---
+  const buckets = [['Under ₹25 Cr',0,25],['₹25–50 Cr',25,50],['₹50–100 Cr',50,100],['₹100–200 Cr',100,200],['₹200 Cr +',200,Infinity]];
+  const bucketOf = l=>{ const v = arrNum(l.size); if(v===null) return -1; return buckets.findIndex(b=>v>=b[1] && v<b[2]); };
+  const rc = buckets.map(()=>0), oc = buckets.map(()=>0);
+  rej.forEach(l=>{ const i = bucketOf(l); if(i>=0) rc[i]++; });
+  rest.forEach(l=>{ const i = bucketOf(l); if(i>=0) oc[i]++; });
+  const restMed = rejMedian(rest.map(l=>arrNum(l.size)).filter(v=>v!==null));
+  document.getElementById('rjaSizeNote').textContent = `— rejected median ${med===null?'n/a':'₹'+fmt(Math.round(med))+' Cr'} vs others ${restMed===null?'n/a':'₹'+fmt(Math.round(restMed))+' Cr'}; ${rej.length-sizes.length} rejected ${rej.length-sizes.length===1?'has':'have'} no size`;
+  chart('rjaSizeChart', { type:'bar', data:{ labels:buckets.map(b=>b[0]), datasets:[{ label:'Rejected', data:rc, backgroundColor:'#FF7553' },{ label:'Everything else', data:oc, backgroundColor:'#284F70' }] },
+    options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{ labels:{ color:'#9FB1C7' } } }, scales:{ x:{ ticks:{ color:'#9FB1C7' }, grid:{ display:false } }, y:{ beginAtZero:true, ticks:{ color:'#9FB1C7', precision:0 }, grid:{ color:'rgba(255,255,255,.05)' } } } } });
+
+  // --- per month ---
+  const months = {}; rej.forEach(l=>{ if(!l.rejectedAt) return; const k = String(l.rejectedAt).slice(0,7); if(/^\d{4}-\d{2}$/.test(k)) months[k] = (months[k]||0)+1; });
+  const mKeys = Object.keys(months).sort();
+  const mLabel = k=>['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+k.slice(5)-1]+' '+k.slice(0,4);
+  document.getElementById('rjaMonthNote').textContent = `— only rejections with a date (${withDate} of ${rej.length})`;
+  chart('rjaMonthChart', { type:'bar', data:{ labels:mKeys.map(mLabel), datasets:[{ label:'Rejected', data:mKeys.map(k=>months[k]), backgroundColor:'#FF7553' }] },
+    options:{ responsive:true, maintainAspectRatio:false, plugins:{ legend:{ display:false } }, scales:{ x:{ ticks:{ color:'#9FB1C7' }, grid:{ display:false } }, y:{ beginAtZero:true, ticks:{ color:'#9FB1C7', precision:0 }, grid:{ color:'rgba(255,255,255,.05)' } } } } });
 }
 function moveBackToActive(id){
   const l = state.leads.find(x=>x.id===id); if(!l) return;
