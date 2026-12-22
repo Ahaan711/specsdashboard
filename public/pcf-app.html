@@ -566,10 +566,10 @@
   <div class="card" style="margin-bottom:16px"><h3>Leads per month <span id="arrMonthNote" style="text-transform:none;letter-spacing:0;font-weight:400"></span></h3><div style="position:relative;height:220px"><canvas id="arrMonthChart"></canvas></div></div>
   <div class="card"><h3>Arranger league table <span style="text-transform:none;letter-spacing:0;font-weight:400">— click a row to see its leads</span></h3>
     <div class="table-wrap"><table>
-      <thead><tr><th>#</th><th>Arranger</th><th class="num">Leads</th><th class="num">Share</th><th class="num">Active</th><th class="num">Passive</th><th class="num">Rejected</th><th class="num">Lost</th><th class="num">Closed</th><th class="num">Rejected %</th><th class="num">Total ₹Cr</th><th class="num">Active+Passive ₹Cr</th></tr></thead>
+      <thead><tr><th>#</th><th>Arranger</th><th class="num">Leads</th><th class="num">Share</th><th class="num">Active</th><th class="num">Passive</th><th class="num">Rejected</th><th class="num">Lost</th><th class="num">Closed</th><th class="num">Rejected %</th><th class="num">Total ₹Cr</th><th class="num">Active+Passive ₹Cr</th><th title="Middle half of this arranger's leads by size (25th–75th percentile), over all their leads">Typical size</th><th title="Their most common sectors, over all their leads">Main sectors</th></tr></thead>
       <tbody id="arrTbody"></tbody>
     </table></div>
-    <div style="font-size:11px;color:var(--text-dim);margin-top:8px">Spellings are grouped by firm automatically (for example "Yubi", "Anjali - Yubi" and "Vedant Kulkarni, Yubi" all count as Yubi). Direct, Spark (internal), existing portfolio companies and blank referrers are shown separately and not ranked as arrangers.</div>
+    <div style="font-size:11px;color:var(--text-dim);margin-top:8px">Typical size and Main sectors always use all of an arranger's leads, whatever the filters above say. Sectors are grouped into the standard list for this page only; your stored sectors are not changed. Spellings are grouped by firm automatically (for example "Yubi", "Anjali - Yubi" and "Vedant Kulkarni, Yubi" all count as Yubi). Direct, Spark (internal), existing portfolio companies and blank referrers are shown separately and not ranked as arrangers.</div>
   </div>
 </section>
 
@@ -3722,6 +3722,113 @@ function referrerSource(raw){
   for(const [re, firm] of ARRANGER_ALIASES) if(re.test(t)) return { type:'Arranger', firm };
   return { type:'Arranger', firm:t };
 }
+
+// ---- Sector and size profile per arranger (display only; nothing here is saved) ----
+const ARR_SECTOR_RULES = [
+  [/agri|shrimp|aqua|seafood/i,'Agritech'], [/health|hospital|diagnos|pharma|medical|clinic/i,'Healthcare'],
+  [/renew|solar|wind|energy|power|ev\b|battery/i,'Renewable Energy'], [/real\s*estate|realty|housing|propert/i,'Real Estate'],
+  [/logistic|shipping|transport|warehouse/i,'Logistics'], [/edtech|educat|learning|school/i,'EdTech'],
+  [/infra|epc|construct|road|rail|telecom|broadband|water|tower/i,'Infrastructure'],
+  [/nbfc|lending|specialty finance|microfin/i,'NBFC / Lending'], [/fintech|financial services tech/i,'Fintech'],
+  [/saas|software|technology|\bit\b|digital/i,'Technology / SaaS'], [/consumer|fmcg|food|beverage|retail|footwear|distribution|hygiene|apparel|fashion/i,'Consumer'],
+  [/manufactur|chemical|steel|ceramic|engineering|industrial|electronic|fibre|fiber|plastic|packag/i,'Manufacturing'],
+];
+const ARR_SECTOR_LIST = ['Real Estate','Infrastructure','Corporate','SME','Specialty Finance','NBFC / Lending','Fintech','Consumer','Agritech','Healthcare','Logistics','EdTech','Manufacturing','Technology / SaaS','Renewable Energy'];
+function arrSector(raw){
+  const t = String(raw||'').trim();
+  if(!t) return 'Not stated';
+  const exact = ARR_SECTOR_LIST.find(x=>x.toLowerCase()===t.toLowerCase()); if(exact) return exact;
+  for(const [re, name] of ARR_SECTOR_RULES) if(re.test(t)) return name;
+  return 'Other';
+}
+function arrQuantile(sorted, q){
+  if(!sorted.length) return null;
+  const pos = (sorted.length-1)*q, lo = Math.floor(pos), hi = Math.ceil(pos);
+  return sorted[lo] + (sorted[hi]-sorted[lo])*(pos-lo);
+}
+const arrNum = v => { const x = parseFloat(v); return isFinite(x) && x>0 ? x : null; };
+const arrRound = v => v>=100 ? Math.round(v/5)*5 : v>=20 ? Math.round(v) : Math.round(v*2)/2;
+function arrProfile(leads){
+  const isRej = l=>(l.stage||'').startsWith('Rejected');
+  const sizes = leads.map(l=>arrNum(l.size)).filter(v=>v!==null).sort((a,b)=>a-b);
+  const secCount = {};
+  leads.forEach(l=>{ const k = arrSector(l.sector); secCount[k] = (secCount[k]||0)+1; });
+  const sectors = Object.entries(secCount).filter(([k])=>k!=='Not stated').sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))
+    .map(([k,n])=>({ name:k, n, pct:Math.round(n*100/leads.length) }));
+  const enough = sizes.length>=3;
+  const prof = { n:leads.length, sizeN:sizes.length, sectors,
+    q1: enough ? arrQuantile(sizes,.25) : null, med: enough ? arrQuantile(sizes,.5) : null, q3: enough ? arrQuantile(sizes,.75) : null };
+  // What gets through versus what we reject (only meaningful with enough history)
+  const prog = leads.filter(l=>l.stage==='Active'||l.stage==='Passive'||l.stage==='Closed'||l.stage==='Lost');
+  const rej = leads.filter(isRej);
+  prof.prog = prog.length; prof.rej = rej.length;
+  prof.fit = null;
+  if(leads.length>=5 && prog.length && rej.length){
+    const per = {};
+    leads.forEach(l=>{ const k = arrSector(l.sector); if(k==='Not stated') return; const o = per[k] = per[k]||{p:0,r:0};
+      if(prog.includes(l)) o.p++; else if(isRej(l)) o.r++; });
+    prof.fit = {
+      through: Object.entries(per).filter(([,o])=>o.p>o.r).sort((a,b)=>b[1].p-a[1].p).slice(0,3).map(([k,o])=>({name:k,p:o.p,r:o.r})),
+      passes: Object.entries(per).filter(([,o])=>o.r>o.p).sort((a,b)=>b[1].r-a[1].r).slice(0,3).map(([k,o])=>({name:k,p:o.p,r:o.r})),
+      progMed: arrQuantile(prog.map(l=>arrNum(l.size)).filter(v=>v!==null).sort((a,b)=>a-b),.5),
+      rejMed: arrQuantile(rej.map(l=>arrNum(l.size)).filter(v=>v!==null).sort((a,b)=>a-b),.5),
+    };
+  }
+  return prof;
+}
+function arrSizeText(pr){ return pr.q1===null ? 'not enough data' : `₹${fmt(arrRound(pr.q1))}–${fmt(arrRound(pr.q3))} Cr`; }
+function arrSectorText(pr, k){ return pr.sectors.slice(0,k).map(x=>`${x.name} ${x.pct}%`).join(' · ') || '—'; }
+function arrSentence(firm, pr){
+  if(pr.n<3 || !pr.sectors.length) return `${firm}: only ${pr.n} lead${pr.n===1?'':'s'} so far — not enough to profile.`;
+  const top = pr.sectors[0], second = pr.sectors[1];
+  const mix = top.pct>50 ? `mostly sends ${top.name.toLowerCase()} (${top.pct}%)`
+    : `sends a mix, led by ${top.name.toLowerCase()} (${top.pct}%)${second?` and ${second.name.toLowerCase()} (${second.pct}%)`:''}`;
+  const size = pr.q1===null ? 'sizes are mostly not recorded' : `typically ${arrSizeText(pr)} (middle half of ${pr.sizeN} sized leads)`;
+  return `${firm} ${mix}; ${size}.`;
+}
+function arrBriefText(firm, pr){
+  const lines = [`Arranger brief — ${firm}`, `Leads received so far: ${pr.n}`, arrSentence(firm, pr)];
+  if(pr.sectors.length) lines.push(`Sector mix: ${arrSectorText(pr, 5)}`);
+  if(pr.fit){
+    if(pr.fit.through.length) lines.push(`What has gone further with us: ${pr.fit.through.map(x=>`${x.name} (${x.p} progressed vs ${x.r} passed)`).join('; ')}`);
+    if(pr.fit.passes.length) lines.push(`What we have mostly passed on: ${pr.fit.passes.map(x=>`${x.name} (${x.r} passed vs ${x.p} progressed)`).join('; ')}`);
+    if(pr.fit.progMed && pr.fit.rejMed) lines.push(`Median size that progressed: ₹${fmt(arrRound(pr.fit.progMed))} Cr; median size we passed on: ₹${fmt(arrRound(pr.fit.rejMed))} Cr`);
+  }
+  return lines.join('\n');
+}
+function copyArrangerBrief(key){
+  const g = _arrProfiles[key]; if(!g) return;
+  const text = arrBriefText(g.firm, g.prof);
+  const done = ()=>toast('Arranger brief copied');
+  if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, ()=>{ window.prompt('Copy the brief:', text); });
+  else window.prompt('Copy the brief:', text);
+}
+let _arrProfiles = {};
+function arrBars(items, total, color){
+  return items.map(x=>`<div style="display:flex;align-items:center;gap:8px;font-size:12px;margin:3px 0"><span style="width:150px;color:var(--text)">${esc(x.name)}</span><span style="flex:1;background:rgba(255,255,255,.06);border-radius:4px;height:10px"><span style="display:block;height:10px;border-radius:4px;background:${color};width:${Math.max(3, Math.round(x.n*100/total))}%"></span></span><span style="width:60px;text-align:right;color:var(--text-dim)">${x.n} (${Math.round(x.n*100/total)}%)</span></div>`).join('');
+}
+function arrProfileCard(firm, key, pr, leads){
+  const buckets = [['Under ₹25 Cr',0,25],['₹25–50 Cr',25,50],['₹50–100 Cr',50,100],['₹100–250 Cr',100,250],['Over ₹250 Cr',250,Infinity]];
+  const bItems = buckets.map(([name,lo,hi])=>({ name, n: leads.filter(l=>{ const v=arrNum(l.size); return v!==null && v>=lo && v<hi; }).length })).filter(x=>x.n);
+  const sItems = pr.sectors.slice(0,6).map(x=>({name:x.name,n:x.n}));
+  const fitHtml = pr.fit ? `<div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;font-size:12px;line-height:1.7">
+      <div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-dim);margin-bottom:4px">Best fit — from ${pr.prog} progressed vs ${pr.rej} passed leads</div>
+      ${pr.fit.through.length ? `<div><span style="color:var(--green-pos)">▲ Goes further with us:</span> ${pr.fit.through.map(x=>`${esc(x.name)} <span style="color:var(--text-dim)">(${x.p} progressed, ${x.r} passed)</span>`).join(' · ')}</div>` : ''}
+      ${pr.fit.passes.length ? `<div><span style="color:var(--red-neg)">▼ We mostly pass on:</span> ${pr.fit.passes.map(x=>`${esc(x.name)} <span style="color:var(--text-dim)">(${x.r} passed, ${x.p} progressed)</span>`).join(' · ')}</div>` : ''}
+      ${pr.fit.progMed && pr.fit.rejMed ? `<div><span style="color:var(--text-dim)">Median size:</span> progressed ₹${fmt(arrRound(pr.fit.progMed))} Cr · passed ₹${fmt(arrRound(pr.fit.rejMed))} Cr</div>` : ''}
+    </div>` : '';
+  return `<div style="padding:4px 2px 12px">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+      <div style="font-size:14px;line-height:1.5;max-width:760px">${esc(arrSentence(firm, pr))}</div>
+      <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();copyArrangerBrief('${esc(key).replace(/'/g,"\\'")}')" title="Copy a short brief you can paste into an email or notes">⧉ Copy brief</button>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:10px">
+      <div><div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-dim);margin-bottom:4px">Sectors (all ${pr.n} leads)</div>${arrBars(sItems, pr.n, '#FF7553') || '<span style="font-size:12px;color:var(--text-dim)">No sectors recorded</span>'}</div>
+      <div><div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-dim);margin-bottom:4px">Deal size (${pr.sizeN} leads with a size)</div>${arrBars(bItems, Math.max(pr.sizeN,1), '#284F70') || '<span style="font-size:12px;color:var(--text-dim)">No sizes recorded</span>'}</div>
+    </div>
+    ${fitHtml}
+  </div>`;
+}
 const ARR_TYPES = ['Arranger','Direct','Spark (internal)','Existing portfolio','Unknown'];
 let _arrOpen = {};
 function toggleArrangerRow(key){ _arrOpen[key] = !_arrOpen[key]; renderArrangers(); }
@@ -3756,6 +3863,12 @@ function renderArrangers(){
     else if(l.stage==='Lost') f.lost++;
     else if(l.stage==='Closed') f.closed++;
   });
+  // Profiles use ALL of an arranger's leads, not the filtered set, so the picture stays stable while filtering.
+  const allByFirm = new Map();
+  (state.leads||[]).forEach(l=>{ const src = referrerSource(l.referredBy); if(src.type!=='Arranger') return;
+    const k = src.firm.toLowerCase(); if(!allByFirm.has(k)) allByFirm.set(k, []); allByFirm.get(k).push(l); });
+  _arrProfiles = {};
+  firms.forEach(f=>{ const all = allByFirm.get(f.key) || f.leads; _arrProfiles[f.key] = { firm:f.firm, leads:all, prof:arrProfile(all) }; });
   const rows = [...firms.values()].sort((a,b)=>(b[sortBy]-a[sortBy]) || (b.n-a.n) || a.firm.localeCompare(b.firm));
   const arrTotal = byType['Arranger'];
   // Cards
@@ -3796,17 +3909,19 @@ function renderArrangers(){
   // League table
   const tb = document.getElementById('arrTbody');
   document.getElementById('arrNote').textContent = `${rows.length} arranger firms · ${arrTotal} leads from arrangers`;
-  if(!rows.length){ tb.innerHTML = '<tr><td colspan="12" class="empty">No arranger data for this filter.</td></tr>'; return; }
+  if(!rows.length){ tb.innerHTML = '<tr><td colspan="14" class="empty">No arranger data for this filter.</td></tr>'; return; }
   tb.innerHTML = rows.map((r,i)=>{
     const open = !!_arrOpen[r.key];
-    const detail = open ? `<tr><td></td><td colspan="11" style="background:rgba(255,255,255,.02)">${r.leads.slice().sort((a,b)=>String(b.leadDate||'').localeCompare(String(a.leadDate||''))).map(l=>
-      `<div style="display:flex;gap:12px;padding:4px 0;font-size:12px;border-bottom:1px solid var(--border)"><span style="flex:2"><b>${esc(l.company)}</b></span><span style="flex:1"><span class="${stageClass(l.stage)}">${esc(stageLabel(l.stage))}</span></span><span style="flex:1">₹${fmt(l.size)} Cr</span><span style="flex:1;color:var(--text-dim)">${l.leadDate?esc(leadDateLabel(l.leadDate).replace(/<[^>]*>/g,'')):'no date'}</span><span style="flex:2;color:var(--text-dim)">as typed: ${esc(l.referredBy||'')}</span></div>`).join('')}</td></tr>` : '';
+    const pf = _arrProfiles[r.key];
+    const detail = open ? `<tr><td></td><td colspan="13" style="background:rgba(255,255,255,.02)">${arrProfileCard(r.firm, r.key, pf.prof, pf.leads)}<div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-dim);margin:2px 0 4px">${r.n} lead${r.n===1?'':'s'} in this view</div>${r.leads.slice().sort((a,b)=>String(b.leadDate||'').localeCompare(String(a.leadDate||''))).map(l=>
+      `<div style="display:flex;gap:12px;padding:4px 0;font-size:12px;border-bottom:1px solid var(--border)"><span style="flex:2"><b>${esc(l.company)}</b></span><span style="flex:1"><span class="${stageClass(l.stage)}">${esc(stageLabel(l.stage))}</span></span><span style="flex:1">${arrNum(l.size)!==null?`₹${fmt(l.size)} Cr`:'<span style="color:var(--text-dim)">size not stated</span>'}</span><span style="flex:1;color:var(--text-dim)">${l.leadDate?esc(leadDateLabel(l.leadDate).replace(/<[^>]*>/g,'')):'no date'}</span><span style="flex:2;color:var(--text-dim)">as typed: ${esc(l.referredBy||'')}</span></div>`).join('')}</td></tr>` : '';
     return `<tr style="cursor:pointer" onclick="toggleArrangerRow('${esc(r.key).replace(/'/g,"\\'")}')">
       <td>${i+1}</td><td><b>${open?'▾':'▸'} ${esc(r.firm)}</b></td><td class="num"><b>${r.n}</b></td>
       <td class="num">${arrTotal ? Math.round(r.n*100/arrTotal) : 0}%</td>
       <td class="num">${r.active||'—'}</td><td class="num">${r.passive||'—'}</td><td class="num">${r.rejected||'—'}</td>
       <td class="num">${r.lost||'—'}</td><td class="num">${r.closed||'—'}</td>
-      <td class="num">${Math.round(r.rejected*100/r.n)}%</td><td class="num">${fmt(r.size)}</td><td class="num">${fmt(r.live)}</td></tr>${detail}`;
+      <td class="num">${Math.round(r.rejected*100/r.n)}%</td><td class="num">${fmt(r.size)}</td><td class="num">${fmt(r.live)}</td>
+      <td style="white-space:nowrap">${esc(arrSizeText(pf.prof))}</td><td style="font-size:12px;color:var(--text-dim)">${esc(arrSectorText(pf.prof, 2))}</td></tr>${detail}`;
   }).join('');
 }
 
