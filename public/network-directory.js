@@ -12,6 +12,7 @@ const S = {
   sub:'dir', type:'All', q:'', sort:{ key:'companies', dir:'desc' },
   cq:'', cStatus:'', cScreen:'', cSector:'', cSort:{ key:'name', dir:'asc' },
   open:null, openCompany:null, importState:null,
+  meetings:[], contacts:[], metOnly:false, form:null, addOrg:false, msg:'', busy:false,
 };
 let root = null;
 
@@ -20,6 +21,8 @@ const num = v => { if(v===null||v===undefined||v==='') return null; const x = pa
 const fmtN = (v, d=2) => v===null||v===undefined ? '—' : new Intl.NumberFormat('en-IN',{maximumFractionDigits:d}).format(v);
 const pct = v => v===null||v===undefined ? '—' : (Math.round(v*1000)/10)+'%';
 const txt = v => { const t = String(v==null?'':v).trim(); return t || null; };
+// Placeholders such as "n/d" in the source sheets are not real firms.
+const isPlaceholder = n => /^\s*(n\/?d|n\/?a|none|nil|-+|tbd|not (directly )?(verified|disclosed|available).*)\s*$/i.test(String(n||''));
 function nameKey(s){
   return String(s||'').toLowerCase().replace(/\(.*?\)/g,'').replace(/&/g,'and')
     .replace(/\b(pvt|private|ltd|limited|llp|the)\b/g,'').replace(/[^a-z0-9]/g,'');
@@ -41,23 +44,28 @@ async function fetchAll(table, columns, filter){
 async function load(force){
   if(S.loading) return;
   if(S.loaded && !force) return;
-  S.loading = true; S.error = ''; render();
+  const silent = S.loaded;                 // refreshing data already on screen: no spinner, keep any open form
+  S.loading = true; S.error = ''; if(!silent) render();
   try{
     if(typeof _sb==='undefined' || !_sb) throw new Error('Cloud connection is not available');
-    const [orgs, companies, links] = await Promise.all([
+    const [orgs, companies, links, meetings, contacts] = await Promise.all([
       fetchAll('nd_orgs','*', q=>q.is('deleted_at',null).order('name')),
       fetchAll('nd_companies','*', q=>q.is('deleted_at',null).order('name')),
       fetchAll('nd_links','id,org_id,company_id,role,detail', q=>q.order('id')),
+      fetchAll('nd_meetings','*', q=>q.is('deleted_at',null).order('meeting_date',{ascending:false})),
+      fetchAll('nd_contacts','*', q=>q.is('deleted_at',null).order('name')),
     ]);
-    S.orgs = orgs; S.companies = companies; S.links = links; S.loaded = true;
+    S.orgs = orgs; S.companies = companies; S.links = links; S.meetings = meetings; S.contacts = contacts; S.loaded = true;
     index();
   }catch(e){ console.warn('[network] load', e); S.error = (e && e.message) || 'Could not load the directory'; }
-  finally{ S.loading = false; render(); }
+  finally{ S.loading = false; if(!(silent && S.form)) render(); }
 }
-let orgById = new Map(), coById = new Map(), linksByOrg = new Map(), linksByCo = new Map();
+let orgById = new Map(), coById = new Map(), linksByOrg = new Map(), linksByCo = new Map(), mtgByOrg = new Map(), conByOrg = new Map();
 function index(){
   orgById = new Map(S.orgs.map(o=>[o.id,o])); coById = new Map(S.companies.map(c=>[c.id,c]));
-  linksByOrg = new Map(); linksByCo = new Map();
+  linksByOrg = new Map(); linksByCo = new Map(); mtgByOrg = new Map(); conByOrg = new Map();
+  S.meetings.forEach(m=>{ if(orgById.has(m.org_id)) (mtgByOrg.get(m.org_id)||mtgByOrg.set(m.org_id,[]).get(m.org_id)).push(m); });
+  S.contacts.forEach(c=>{ if(orgById.has(c.org_id)) (conByOrg.get(c.org_id)||conByOrg.set(c.org_id,[]).get(c.org_id)).push(c); });
   S.links.forEach(l=>{
     if(!orgById.has(l.org_id) || !coById.has(l.company_id)) return;
     (linksByOrg.get(l.org_id)||linksByOrg.set(l.org_id,[]).get(l.org_id)).push(l);
@@ -97,7 +105,7 @@ function render(){
       <div><h1 class="page-title">Network Directory</h1>
       <div class="page-sub">Auditors, lead managers and finance companies: who they are and who they work with</div></div>
       <div style="display:flex;gap:8px">${subBtn('dir','Directory')}${subBtn('co','Companies')}${subBtn('import','⇧ Import Excel')}</div>
-    </div>${body}${S.open?renderOrgModal():''}${S.openCompany?renderCompanyModal():''}`;
+    </div>${S.msg?`<div class="card" style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:3000;max-width:620px;margin-bottom:70px;box-shadow:0 8px 30px rgba(0,0,0,.5);color:var(--amber)">${esc(S.msg)} <a href="#" onclick="event.preventDefault();NetworkDirectory.clearMsg()" style="margin-left:8px">dismiss</a></div>`:''}${body}${S.addOrg?renderAddOrg():''}${S.open?renderOrgModal():''}${S.openCompany?renderCompanyModal():''}`;
 }
 function emptyState(){
   return `<div class="card" style="text-align:center;padding:40px">
@@ -107,13 +115,15 @@ function emptyState(){
 }
 
 /* Directory */
+function lastMeeting(id){ const m = (mtgByOrg.get(id)||[]).map(x=>x.meeting_date).filter(Boolean).sort(); return m.length ? m[m.length-1] : null; }
+const fmtDate = d => { if(!d) return '—'; const t = new Date(d+'T00:00:00'); return isNaN(t) ? d : t.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}); };
 function orgRows(){
   const counts = o => (linksByOrg.get(o.id)||[]).length;
-  let rows = S.orgs.filter(o=>S.type==='All' || o.type===S.type);
+  let rows = S.orgs.filter(o=>(S.type==='All' || o.type===S.type) && (!S.metOnly || o.met));
   const q = S.q.trim().toLowerCase();
   if(q) rows = rows.filter(o=>[o.name,o.city,o.state,o.network,o.parent,o.firm_type,o.frn,o.reg_no].some(v=>String(v||'').toLowerCase().includes(q))
     || (linksByOrg.get(o.id)||[]).some(l=>(coById.get(l.company_id)?.name||'').toLowerCase().includes(q)));
-  return sortRows(rows, S.sort, (o,k)=> k==='companies' ? counts(o) : k==='group' ? (o.network||o.parent||'') : o[k]);
+  return sortRows(rows, S.sort, (o,k)=> k==='companies' ? counts(o) : k==='group' ? (o.network||o.parent||'') : k==='met' ? (o.met?1:0) : k==='last' ? lastMeeting(o.id) : o[k]);
 }
 function renderDirectory(){
   const typeCounts = {}; S.orgs.forEach(o=>typeCounts[o.type]=(typeCounts[o.type]||0)+1);
@@ -125,12 +135,16 @@ function renderDirectory(){
     return `<tr style="cursor:pointer" onclick="NetworkDirectory.openOrg('${o.id}')">
       <td><b>${esc(o.name)}</b></td><td>${esc(o.type)}</td><td>${esc([o.city,o.state].filter(Boolean).join(', ')||'—')}</td>
       <td style="color:var(--text-dim);font-size:12px">${esc(o.network||o.parent||o.firm_type||'—')}</td>
-      <td class="num"><b>${n||'—'}</b></td></tr>`;}).join('');
-  return `<div class="toolbar"><input class="grow" placeholder="Search name, city, group, FRN or a company they work with…" value="${esc(S.q)}" oninput="NetworkDirectory.setQ(this.value)">${chips}</div>
+      <td class="num"><b>${n||'—'}</b></td>
+      <td style="text-align:center" onclick="event.stopPropagation()"><input type="checkbox" ${o.met?'checked':''} title="Had a call / meeting" onchange="NetworkDirectory.setMet('${o.id}',this.checked)"></td>
+      <td style="font-size:12px">${fmtDate(lastMeeting(o.id))}</td></tr>`;}).join('');
+  return `<div class="toolbar"><input class="grow" placeholder="Search name, city, group, FRN or a company they work with…" value="${esc(S.q)}" oninput="NetworkDirectory.setQ(this.value)">${chips}
+      <button class="btn ${S.metOnly?'btn-primary':'btn-ghost'} btn-sm" onclick="NetworkDirectory.toggleMetOnly()">✓ Met ${S.orgs.filter(o=>o.met).length}</button>
+      <button class="btn btn-primary btn-sm" onclick="NetworkDirectory.showAdd()">+ Add organisation</button></div>
     <div class="table-wrap"><table><thead><tr>
-      ${th('Name','name',S.sort,'sortDir')}${th('Type','type',S.sort,'sortDir')}${th('City','city',S.sort,'sortDir')}${th('Group / network','group',S.sort,'sortDir')}${th('Companies','companies',S.sort,'sortDir',true)}
-    </tr></thead><tbody>${tr || '<tr><td colspan="5" class="empty">No matches.</td></tr>'}</tbody></table></div>
-    <div style="font-size:11px;color:var(--text-dim);margin-top:8px">${rows.length} of ${S.orgs.length} organisations. "Companies" is how many companies in the Companies sheet they audit or lead-manage. Click a row for the full profile.</div>`;
+      ${th('Name','name',S.sort,'sortDir')}${th('Type','type',S.sort,'sortDir')}${th('City','city',S.sort,'sortDir')}${th('Group / network','group',S.sort,'sortDir')}${th('Companies','companies',S.sort,'sortDir',true)}${th('Met','met',S.sort,'sortDir')}${th('Last meeting','last',S.sort,'sortDir')}
+    </tr></thead><tbody>${tr || '<tr><td colspan="7" class="empty">No matches.</td></tr>'}</tbody></table></div>
+    <div style="font-size:11px;color:var(--text-dim);margin-top:8px">${rows.length} of ${S.orgs.length} organisations. "Companies" is how many companies in the Companies sheet they audit or lead-manage. Tick "Met" once you've had a call or meeting; logging a meeting ticks it for you. Click a row for the full profile.</div>`;
 }
 
 /* Companies */
@@ -175,6 +189,42 @@ function screenBadge(s){
 
 /* Profiles */
 function kv(label, value){ return value ? `<div style="display:flex;gap:12px;padding:5px 0;border-bottom:1px solid var(--border);font-size:13px"><span style="width:150px;flex:none;color:var(--text-dim)">${esc(label)}</span><span style="flex:1;white-space:pre-wrap">${esc(value)}</span></div>` : ''; }
+const inp = 'style="width:100%;padding:8px 10px;background:var(--bg-input,#0b1530);border:1px solid var(--border);border-radius:6px;color:inherit;font:inherit"';
+const field = (label, html, wide) => `<label style="display:block;${wide?'grid-column:1/-1;':''}font-size:12px;color:var(--text-dim)">${label}${html}</label>`;
+const today = () => { const d = new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
+const section = (title, action, inner) => `<div style="display:flex;justify-content:space-between;align-items:center;margin:18px 0 6px"><h3 style="margin:0;font-size:13px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.5px">${title}</h3>${action||''}</div>${inner}`;
+function meetingForm(o){
+  const m = S.form.id ? S.meetings.find(x=>x.id===S.form.id) : null; const v = k => esc(m ? (m[k]||'') : '');
+  return `<div class="card" style="margin-bottom:10px"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+    ${field('Date',`<input id="mfDate" type="date" ${inp} value="${m?esc(m.meeting_date||''):today()}">`)}
+    ${field('Follow-up date (optional)',`<input id="mfFollow" type="date" ${inp} value="${v('follow_up_date')}">`)}
+    ${field('Who from us',`<input id="mfUs" ${inp} value="${v('our_attendees')}" placeholder="e.g. Ahaan, Saurabh">`)}
+    ${field('Who we met',`<input id="mfThem" ${inp} value="${v('their_attendees')}" placeholder="Name, role">`)}
+    ${field('Notes',`<textarea id="mfNotes" rows="4" ${inp}>${v('notes')}</textarea>`,true)}
+    ${field('Next steps',`<textarea id="mfNext" rows="2" ${inp}>${v('next_steps')}</textarea>`,true)}
+  </div><div style="margin-top:10px;display:flex;gap:8px"><button class="btn btn-primary btn-sm" ${S.busy?'disabled':''} onclick="NetworkDirectory.saveMeeting()">Save meeting</button><button class="btn btn-ghost btn-sm" onclick="NetworkDirectory.cancelForm()">Cancel</button></div></div>`;
+}
+function contactForm(){
+  const c = S.form.id ? S.contacts.find(x=>x.id===S.form.id) : null; const v = k => esc(c ? (c[k]||'') : '');
+  return `<div class="card" style="margin-bottom:10px"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+    ${field('Name',`<input id="cfName" ${inp} value="${v('name')}">`)}${field('Role / title',`<input id="cfRole" ${inp} value="${v('role')}">`)}
+    ${field('Email',`<input id="cfEmail" ${inp} value="${v('email')}">`)}${field('Phone',`<input id="cfPhone" ${inp} value="${v('phone')}">`)}
+    ${field('Notes',`<input id="cfNotes" ${inp} value="${v('notes')}">`,true)}
+  </div><div style="margin-top:10px;display:flex;gap:8px"><button class="btn btn-primary btn-sm" ${S.busy?'disabled':''} onclick="NetworkDirectory.saveContact()">Save contact</button><button class="btn btn-ghost btn-sm" onclick="NetworkDirectory.cancelForm()">Cancel</button></div></div>`;
+}
+function renderAddOrg(){
+  return `<div class="modal-bg open" style="z-index:1200" onclick="if(event.target===this)NetworkDirectory.hideAdd()"><div class="modal" style="max-width:560px">
+    <h2><span>Add organisation</span><span class="x" onclick="NetworkDirectory.hideAdd()">×</span></h2>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      ${field('Name *',`<input id="aoName" ${inp}>`,true)}
+      ${field('Type',`<select id="aoType" ${inp}>${TYPES.map(t=>`<option>${esc(t)}</option>`).join('')}</select>`)}
+      ${field('Group / parent',`<input id="aoParent" ${inp}>`)}
+      ${field('City',`<input id="aoCity" ${inp}>`)}${field('State',`<input id="aoState" ${inp}>`)}
+      ${field('About them (optional)',`<textarea id="aoNotes" rows="3" ${inp}></textarea>`,true)}
+    </div>
+    <div style="margin-top:12px;display:flex;gap:8px"><button class="btn btn-primary" ${S.busy?'disabled':''} onclick="NetworkDirectory.saveOrg()">Add</button><button class="btn btn-ghost" onclick="NetworkDirectory.hideAdd()">Cancel</button></div>
+  </div></div>`;
+}
 function renderOrgModal(){
   const o = orgById.get(S.open); if(!o) return '';
   const ls = linksByOrg.get(o.id)||[];
@@ -183,16 +233,30 @@ function renderOrgModal(){
   const statLine = Object.keys(st).length ? [['Companies audited',st.companies_audited],['Listed',st.listed],['Active (approved)',st.active_approved],['Active (under SEBI review)',st.active_sebi_review],['Private',st.private],['Lapsed',st.lapsed],['Withdrawn',st.withdrawn]].filter(x=>x[1]!==undefined&&x[1]!==null&&x[1]!=='').map(x=>`${x[0]}: ${x[1]}`).join('  ·  ') : '';
   const table = (role,title)=>{
     const items = byRole(role); if(!items.length) return '';
-    return `<h3 style="margin:16px 0 6px;font-size:13px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.5px">${title} (${items.length})</h3>
-      <div class="table-wrap" style="max-height:280px;overflow-y:auto"><table><thead><tr><th>Company</th><th>Status</th><th>Sector</th><th class="num">Revenue ₹Cr</th><th class="num">EBITDA ₹Cr</th><th class="num">D/E</th><th>Screen</th>${role==='auditor'?'<th>Auditor change / partner</th>':''}</tr></thead><tbody>
+    return section(`${title} (${items.length})`,'',`<div class="table-wrap" style="max-height:280px;overflow-y:auto"><table><thead><tr><th>Company</th><th>Status</th><th>Sector</th><th class="num">Revenue ₹Cr</th><th class="num">EBITDA ₹Cr</th><th class="num">D/E</th><th>Screen</th>${role==='auditor'?'<th>Auditor change / partner</th>':''}</tr></thead><tbody>
       ${items.map(({l,c})=>`<tr style="cursor:pointer" onclick="NetworkDirectory.openCo('${c.id}')"><td><b>${esc(c.name)}</b></td><td>${esc(c.status||'—')}</td><td>${esc(c.sector||'—')}</td>
         <td class="num">${fmtN(c.revenue)}</td><td class="num">${fmtN(c.ebitda)}</td><td class="num">${fmtN(c.debt_equity)}</td><td>${screenBadge(c.screen)}</td>
         ${role==='auditor'?`<td style="font-size:11px;color:var(--text-dim)">${esc([l.detail&&l.detail.change, l.detail&&l.detail.partner&&('Partner: '+l.detail.partner), l.detail&&l.detail.joint&&'Joint audit'].filter(Boolean).join(' · ')||'—')}</td>`:''}</tr>`).join('')}
-      </tbody></table></div>`;
+      </tbody></table></div>`);
   };
+  const mt = (mtgByOrg.get(o.id)||[]).slice().sort((a,b)=>String(b.meeting_date||'').localeCompare(String(a.meeting_date||'')));
+  const mtList = mt.map(m=>`<div class="card" style="margin-bottom:8px;padding:12px">
+      <div style="display:flex;justify-content:space-between;gap:8px"><b>${fmtDate(m.meeting_date)}</b>
+        <span style="font-size:12px"><a href="#" onclick="event.preventDefault();NetworkDirectory.editMeeting('${m.id}')">Edit</a> &nbsp; <a href="#" onclick="event.preventDefault();NetworkDirectory.deleteMeeting('${m.id}')" style="color:var(--red-neg)">Delete</a></span></div>
+      <div style="font-size:12px;color:var(--text-dim);margin:2px 0 6px">${m.our_attendees?'From us: '+esc(m.our_attendees):''}${m.our_attendees&&m.their_attendees?' &nbsp;·&nbsp; ':''}${m.their_attendees?'Met: '+esc(m.their_attendees):''}</div>
+      ${m.notes?`<div style="white-space:pre-wrap;font-size:13px">${esc(m.notes)}</div>`:''}
+      ${m.next_steps?`<div style="white-space:pre-wrap;font-size:13px;margin-top:6px"><span style="color:var(--text-dim)">Next steps:</span> ${esc(m.next_steps)}</div>`:''}
+      ${m.follow_up_date?`<div style="font-size:12px;margin-top:6px;color:var(--amber)">Follow up by ${fmtDate(m.follow_up_date)}</div>`:''}</div>`).join('');
+  const cons = (conByOrg.get(o.id)||[]).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+  const conList = cons.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Role</th><th>Email</th><th>Phone</th><th>Notes</th><th></th></tr></thead><tbody>${cons.map(c=>`<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.role||'—')}</td><td>${esc(c.email||'—')}</td><td>${esc(c.phone||'—')}</td><td style="font-size:12px">${esc(c.notes||'')}</td>
+      <td style="white-space:nowrap;font-size:12px"><a href="#" onclick="event.preventDefault();NetworkDirectory.editContact('${c.id}')">Edit</a> &nbsp; <a href="#" onclick="event.preventDefault();NetworkDirectory.deleteContact('${c.id}')" style="color:var(--red-neg)">Remove</a></td></tr>`).join('')}</tbody></table></div>` : '<div style="font-size:13px;color:var(--text-dim)">No contacts yet.</div>';
+  const f = S.form && S.form.orgId===o.id ? S.form : null;
   return `<div class="modal-bg open" onclick="if(event.target===this)NetworkDirectory.closeOrg()"><div class="modal" style="max-width:980px">
     <h2><span>${esc(o.name)} <span style="font-size:12px;font-weight:400;color:var(--text-dim)">· ${esc(o.type)}</span></span><span class="x" onclick="NetworkDirectory.closeOrg()">×</span></h2>
-    <div>${kv('City / state',[o.city,o.state].filter(Boolean).join(', '))}${kv('Firm type',o.firm_type)}${kv('Network',o.network)}${kv('Parent / group',o.parent)}${kv('FRN',o.frn)}${kv('SEBI reg. no.',o.reg_no)}${kv('HQ / address',o.hq)}${kv('Depth of data',o.depth)}${kv('Notable deals',o.notable)}${kv('Assessment',o.assessment)}${kv('Audit counts',statLine)}</div>
+    <label style="display:inline-flex;align-items:center;gap:8px;margin-bottom:10px;font-size:14px;cursor:pointer"><input type="checkbox" ${o.met?'checked':''} onchange="NetworkDirectory.setMet('${o.id}',this.checked)"> <b>Had a call / meeting with them</b></label>
+    <div>${kv('City / state',[o.city,o.state].filter(Boolean).join(', '))}${kv('Firm type',o.firm_type)}${kv('Network',o.network)}${kv('Parent / group',o.parent)}${kv('FRN',o.frn)}${kv('SEBI reg. no.',o.reg_no)}${kv('HQ / address',o.hq)}${kv('Depth of data',o.depth)}${kv('Notable deals',o.notable)}${kv('Assessment',o.assessment)}${kv('About',o.extra&&o.extra.about)}${kv('Audit counts',statLine)}</div>
+    ${section(`Meetings (${mt.length})`, f&&f.kind==='meeting'?'':`<button class="btn btn-primary btn-sm" onclick="NetworkDirectory.newMeeting()">+ Log meeting</button>`, (f&&f.kind==='meeting'?meetingForm(o):'')+(mtList||(f&&f.kind==='meeting'?'':'<div style="font-size:13px;color:var(--text-dim)">No meetings logged yet.</div>')))}
+    ${section(`Contacts (${cons.length})`, f&&f.kind==='contact'?'':`<button class="btn btn-ghost btn-sm" onclick="NetworkDirectory.newContact()">+ Add contact</button>`, (f&&f.kind==='contact'?contactForm():'')+conList)}
     ${table('auditor','Companies they audit')}${table('lead_manager','Companies they lead-manage')}
     ${!ls.length?'<div style="margin-top:14px;color:var(--text-dim);font-size:13px">No companies linked to this organisation in the imported sheets.</div>':''}
   </div></div>`;
@@ -223,6 +287,7 @@ function planImport(wb){
   const orgs = new Map();           // `${type}|${key}` -> org row
   const warnings = [];
   const addOrg = (type, name, fields, source)=>{
+    if(isPlaceholder(name)) return null;
     let key = nameKey(name); if(!key) return null;
     let id = type+'|'+key;
     if(orgs.has(id) && fields && fields.__fresh){ // same name appears twice in a sheet: keep both, told apart by city
@@ -257,6 +322,7 @@ function planImport(wb){
       return out; }
     return [t]; };
   const findOrg = (type, name, extra)=>{
+    if(isPlaceholder(name)) return null;
     const key = nameKey(name); if(!key) return null;
     const alias = type==='Lead Manager' && LM_ALIASES[key] ? LM_ALIASES[key] : key;
     const hit = orgs.get(type+'|'+alias) || [...orgs.values()].find(o=>o.type===type && (o.name_key===alias || (o.name_key.startsWith(alias) && alias.length>=6)));
@@ -347,9 +413,84 @@ function pickFile(file){
   render();
 }
 
+/* ---------------- edits (organisations, meetings, contacts) ---------------- */
+const $v = id => { const e = document.getElementById(id); return e ? e.value.trim() : ''; };
+async function guarded(fn){
+  if(S.busy) return; S.busy = true;
+  try{ await fn(); }
+  catch(e){ console.warn('[network] save', e); S.msg = 'Could not save: '+((e && (e.message||e.details)) || 'unknown error')+'. Nothing was lost; please try again.'; }
+  finally{ S.busy = false; render(); }
+}
+async function setMet(id, checked){
+  const o = orgById.get(id); if(!o) return;
+  if(!checked && (mtgByOrg.get(id)||[]).length){ S.msg = 'Cannot untick "Met" while meetings are logged for this organisation. Delete the meetings first if they were added by mistake.'; render(); return; }
+  const prev = o.met; o.met = checked; render();
+  const { error } = await _sb.from('nd_orgs').update({ met:checked }).eq('id', id);
+  if(error){ o.met = prev; S.msg = 'Could not save: '+error.message; render(); }
+}
+async function saveOrg(){
+  const name = $v('aoName'); if(!name){ S.msg = 'Please enter a name.'; render(); return; }
+  const type = $v('aoType') || 'Other', key = nameKey(name);
+  const dup = S.orgs.find(o=>o.type===type && o.name_key===key);
+  if(dup){ S.addOrg = false; S.open = dup.id; S.msg = `"${dup.name}" is already in the directory as ${dup.type}, so I opened it instead.`; render(); return; }
+  await guarded(async()=>{
+    const row = { type, name, name_key:key, city:txt($v('aoCity')), state:txt($v('aoState')), parent:txt($v('aoParent')), extra:{ about:txt($v('aoNotes')) }, source:'manual' };
+    const { data, error } = await _sb.from('nd_orgs').insert(row).select().single(); if(error) throw error;
+    S.orgs.push(data); index(); S.addOrg = false; S.open = data.id; S.type = 'All'; S.q = '';
+  });
+}
+async function ensureMet(orgId){
+  const o = orgById.get(orgId); if(!o || o.met) return;
+  const { error } = await _sb.from('nd_orgs').update({ met:true }).eq('id', orgId); if(error) throw error; o.met = true;
+}
+async function saveMeeting(){
+  const f = S.form; if(!f) return;
+  const row = { org_id:f.orgId, meeting_date:$v('mfDate')||null, follow_up_date:$v('mfFollow')||null, our_attendees:txt($v('mfUs')), their_attendees:txt($v('mfThem')), notes:txt($v('mfNotes')), next_steps:txt($v('mfNext')) };
+  if(!row.meeting_date){ S.msg = 'Please pick the meeting date.'; render(); return; }
+  await guarded(async()=>{
+    if(f.id){
+      const { data, error } = await _sb.from('nd_meetings').update(row).eq('id', f.id).select().single(); if(error) throw error;
+      S.meetings = S.meetings.map(m=>m.id===f.id ? data : m);
+    }else{
+      const { data, error } = await _sb.from('nd_meetings').insert(row).select().single(); if(error) throw error;
+      S.meetings.push(data);
+    }
+    index(); await ensureMet(f.orgId); S.form = null;
+  });
+}
+async function deleteMeeting(id){
+  if(!confirm('Delete this meeting note?')) return;
+  await guarded(async()=>{
+    const { error } = await _sb.from('nd_meetings').update({ deleted_at:new Date().toISOString() }).eq('id', id); if(error) throw error;
+    S.meetings = S.meetings.filter(m=>m.id!==id); index();
+  });
+}
+async function saveContact(){
+  const f = S.form; if(!f) return;
+  const row = { org_id:f.orgId, name:$v('cfName'), role:txt($v('cfRole')), email:txt($v('cfEmail')), phone:txt($v('cfPhone')), notes:txt($v('cfNotes')) };
+  if(!row.name){ S.msg = 'Please enter the contact\'s name.'; render(); return; }
+  await guarded(async()=>{
+    if(f.id){
+      const { data, error } = await _sb.from('nd_contacts').update(row).eq('id', f.id).select().single(); if(error) throw error;
+      S.contacts = S.contacts.map(c=>c.id===f.id ? data : c);
+    }else{
+      const { data, error } = await _sb.from('nd_contacts').insert(row).select().single(); if(error) throw error;
+      S.contacts.push(data);
+    }
+    index(); S.form = null;
+  });
+}
+async function deleteContact(id){
+  if(!confirm('Remove this contact?')) return;
+  await guarded(async()=>{
+    const { error } = await _sb.from('nd_contacts').update({ deleted_at:new Date().toISOString() }).eq('id', id); if(error) throw error;
+    S.contacts = S.contacts.filter(c=>c.id!==id); index();
+  });
+}
+
 /* ---------------- public API ---------------- */
 window.NetworkDirectory = {
-  open(){ root = document.getElementById('ndRoot'); render(); load(false); },
+  open(){ root = document.getElementById('ndRoot'); render(); load(S.loaded); },   // re-opening the tab refreshes quietly
   reload(){ load(true); },
   setSub(k){ S.sub = k; render(); },
   setType(t){ S.type = t; render(); },
@@ -358,7 +499,13 @@ window.NetworkDirectory = {
   setCF(k,v){ S[k] = v; render(); },
   sortDir(k){ S.sort = S.sort.key===k ? { key:k, dir:S.sort.dir==='asc'?'desc':'asc' } : { key:k, dir:(k==='companies'?'desc':'asc') }; render(); },
   sortCo(k){ S.cSort = S.cSort.key===k ? { key:k, dir:S.cSort.dir==='asc'?'desc':'asc' } : { key:k, dir:'asc' }; render(); },
-  openOrg(id){ S.open = id; render(); }, closeOrg(){ S.open = null; render(); },
+  openOrg(id){ S.open = id; S.form = null; render(); }, closeOrg(){ S.open = null; S.form = null; render(); },
+  clearMsg(){ S.msg = ''; render(); },
+  toggleMetOnly(){ S.metOnly = !S.metOnly; render(); },
+  showAdd(){ S.addOrg = true; render(); }, hideAdd(){ S.addOrg = false; render(); },
+  setMet, saveOrg, newMeeting(){ S.form = { kind:'meeting', orgId:S.open, id:null }; render(); }, editMeeting(id){ S.form = { kind:'meeting', orgId:S.open, id }; render(); },
+  newContact(){ S.form = { kind:'contact', orgId:S.open, id:null }; render(); }, editContact(id){ S.form = { kind:'contact', orgId:S.open, id }; render(); },
+  cancelForm(){ S.form = null; render(); }, saveMeeting, saveContact, deleteMeeting, deleteContact,
   openCo(id){ S.openCompany = id; render(); }, closeCo(){ S.openCompany = null; render(); },
   pickFile, runImport,
   _plan: planImport, _state: S,
