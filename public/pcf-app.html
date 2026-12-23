@@ -2030,18 +2030,109 @@ function setLifecycleStage(id){
   touch(l); save(); document.getElementById('leadDetailBody').innerHTML = _renderLeadDetailBody(l); renderLeads(); toast('Lifecycle stage set');
 }
 
-const _rationaleSummaryCache = {};
-const _preDDSummaryCache = {};
+/* ---- Meetings and documents on a lead (meetings live on the lead record, so they sync like notes; files go to Storage) ---- */
+function _leadMeetingsHtml(l){
+  const ms = (Array.isArray(l.meetings)?l.meetings:[]).slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')) || String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+  const id = esc(l.id);
+  const inp = 'style="width:100%;padding:7px 9px;background:var(--bg,#0f1b2d);color:inherit;border:1px solid var(--border);border-radius:6px;font:inherit"';
+  const lab = t=>`<div style="font-size:11px;color:var(--text-dim);margin-bottom:3px">${t}</div>`;
+  const cards = ms.map(m=>`<div style="padding:10px 12px;border-bottom:1px solid var(--border)">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline">
+        <b>${m.date?esc(new Date(m.date+'T00:00:00').toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})):'No date'}</b>
+        <span style="font-size:12px;white-space:nowrap"><a href="#" onclick="event.preventDefault();openLeadMtgForm('${id}','${esc(m.id)}')">Edit</a> &nbsp; <a href="#" onclick="event.preventDefault();deleteLeadMeeting('${id}','${esc(m.id)}')" style="color:var(--red-neg,#ff6b6b)">Delete</a></span></div>
+      <div style="font-size:12px;color:var(--text-dim);margin:2px 0 6px">${m.spark?'From Spark: '+esc(m.spark):''}${m.spark&&m.met?' &nbsp;·&nbsp; ':''}${m.met?'Met: '+esc(m.met):''}</div>
+      ${m.notes?`<div style="white-space:pre-wrap;font-size:13px">${esc(m.notes)}</div>`:'<div style="font-size:12px;color:var(--text-dim)">No notes.</div>'}
+      ${m.next?`<div style="white-space:pre-wrap;font-size:13px;margin-top:6px"><span style="color:var(--text-dim)">Next steps:</span> ${esc(m.next)}</div>`:''}
+    </div>`).join('');
+  return `<div style="margin-bottom:16px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+      <div style="font-weight:700">🤝 Meetings <span style="font-weight:400;color:var(--text-dim);font-size:12px">(${ms.length})</span></div>
+      <button class="btn btn-primary btn-sm" onclick="openLeadMtgForm('${id}')">+ Log meeting</button>
+    </div>
+    <div id="leadMtgForm" style="display:none;border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px;background:rgba(255,255,255,.03)">
+      <input type="hidden" id="lmId">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+        <div>${lab('Date *')}<input type="date" id="lmDate" ${inp}></div>
+        <div>${lab('Who from Spark')}<input id="lmSpark" ${inp} placeholder="e.g. Ahaan"></div>
+        <div>${lab('Person met (their side)')}<input id="lmMet" ${inp} placeholder="Name, designation"></div>
+      </div>
+      <div style="margin-top:10px">${lab('Meeting notes')}<textarea id="lmNotes" rows="4" ${inp} placeholder="What was discussed"></textarea></div>
+      <div style="margin-top:10px">${lab('Next steps')}<textarea id="lmNext" rows="2" ${inp}></textarea></div>
+      <div style="display:flex;gap:8px;margin-top:10px"><button class="btn btn-primary btn-sm" onclick="saveLeadMeeting('${id}')">Save meeting</button><button class="btn btn-ghost btn-sm" onclick="document.getElementById('leadMtgForm').style.display='none'">Cancel</button></div>
+    </div>
+    ${ms.length ? `<div style="border:1px solid var(--border);border-radius:8px;overflow:hidden">${cards}</div>` : '<div style="font-size:12px;color:var(--text-dim)">No meetings logged yet.</div>'}
+  </div>`;
+}
+function _leadDocsHtml(l, docs){
+  const id = esc(l.id);
+  const rows = docs.map(d=>{
+    const dt = new Date(d.uploadedAt); const when = isNaN(dt) ? '' : dt.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'});
+    return `<div style="display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--border);font-size:13px">
+      <div style="flex:1;min-width:0;overflow-wrap:anywhere"><b>${esc(d.name)}</b> <span style="color:var(--text-dim);font-size:11px">· ${fmtBytes(d.size)}${when?' · '+when:''}${d.kind&&d.kind!=='other'?' · '+kindLabel(d.kind):''}</span></div>
+      <button class="btn btn-ghost btn-sm" onclick="downloadDocument('${esc(d.id)}')">⇩ Download</button>
+      <button class="btn btn-danger btn-sm" title="Delete" onclick="deleteLeadDoc('${id}','${esc(d.id)}')">×</button>
+    </div>`; }).join('');
+  return `<div style="margin-bottom:16px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+      <div style="font-weight:700">📎 Documents <span style="font-weight:400;color:var(--text-dim);font-size:12px">(${docs.length})</span></div>
+      <button class="btn btn-ghost btn-sm" onclick="document.getElementById('leadDocFile').click()">⇧ Upload document</button>
+      <input type="file" id="leadDocFile" multiple style="display:none" onchange="uploadLeadDocs('${id}',this)">
+    </div>
+    ${docs.length ? `<div style="border:1px solid var(--border);border-radius:8px;overflow:hidden">${rows}</div>` : '<div style="font-size:12px;color:var(--text-dim)">No documents yet. Uploaded files are listed here and can be downloaded; they are not opened on the page.</div>'}
+  </div>`;
+}
+function _refreshLeadDetail(id){
+  const l = state.leads.find(x=>x.id===id); if(!l) return;
+  const body = document.getElementById('leadDetailBody'); if(body) body.innerHTML = _renderLeadDetailBody(l);
+}
+function openLeadMtgForm(id, mid){
+  const l = state.leads.find(x=>x.id===id); if(!l) return;
+  const m = mid ? (l.meetings||[]).find(x=>x.id===mid) : null;
+  const set = (k,v)=>{ document.getElementById(k).value = v||''; };
+  set('lmId', m?m.id:''); set('lmDate', m?m.date:new Date().toISOString().slice(0,10)); set('lmSpark', m?m.spark:'');
+  set('lmMet', m?m.met:''); set('lmNotes', m?m.notes:''); set('lmNext', m?m.next:'');
+  const f = document.getElementById('leadMtgForm'); f.style.display = ''; f.scrollIntoView({block:'nearest'});
+}
+function saveLeadMeeting(id){
+  const l = state.leads.find(x=>x.id===id); if(!l) return;
+  const v = k=>document.getElementById(k).value.trim();
+  const date = document.getElementById('lmDate').value;
+  if(!date){ toast('Please pick the meeting date'); return; }
+  const mid = document.getElementById('lmId').value;
+  const rec = { date, spark:v('lmSpark'), met:v('lmMet'), notes:v('lmNotes'), next:v('lmNext') };
+  const list = Array.isArray(l.meetings) ? l.meetings.slice() : [];
+  const at = mid ? list.findIndex(x=>x.id===mid) : -1;
+  if(at>=0) list[at] = { ...list[at], ...rec, updatedAt:new Date().toISOString() };
+  else list.push({ id:uid(), ...rec, createdAt:new Date().toISOString() });
+  l.meetings = list; touch(l); save(); _refreshLeadDetail(id); toast('Meeting saved');
+}
+function deleteLeadMeeting(id, mid){
+  const l = state.leads.find(x=>x.id===id); if(!l) return;
+  if(!confirm('Delete this meeting?')) return;
+  l.meetings = (l.meetings||[]).filter(x=>x.id!==mid); touch(l); save(); _refreshLeadDetail(id); toast('Meeting deleted');
+}
+async function uploadLeadDocs(id, input){
+  const l = state.leads.find(x=>x.id===id); const files = Array.from(input.files||[]); input.value='';
+  if(!l || !files.length) return;
+  const MAX = 25*1024*1024; let n = 0;
+  for(const f of files){
+    if(f.size > MAX){ toast(`${f.name} is over 25 MB and was not uploaded`); continue; }
+    await saveDocument(f, 'other', { linkedLeadId:l.id, linkedCompany:l.company||'' });
+    n++;
+  }
+  _refreshLeadDetail(id);
+  if(n) toast(n===1?'Document uploaded':n+' documents uploaded');
+}
+function deleteLeadDoc(id, docId){
+  if(!confirm('Delete this document?')) return;
+  _tombstoneDocuments([docId]); save(); _refreshLeadDetail(id); toast('Document deleted');
+}
 function _renderLeadDetailBody(l){
   const docs = (state.documents||[]).filter(d => d.linkedLeadId===l.id || (d.linkedCompany||'').toLowerCase() === (l.company||'').toLowerCase());
-  const ratDoc = l.ratingRationaleDocId ? (state.documents||[]).find(d=>d.id===l.ratingRationaleDocId) : null;
-  const preDoc = l.preDDDocId ? (state.documents||[]).find(d=>d.id===l.preDDDocId) : null;
   const isRej = (l.stage||'').startsWith('Rejected');
   const isLost = l.stage==='Lost';
   const notesLog = l.notesLog || (l.notes ? [{ts:new Date(0).toISOString(), text:l.notes}] : []);
   const fld = (lab,val)=>`<div><div style="font-size:11px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.04em">${lab}</div><div style="font-weight:600;margin-top:2px">${val||'<span style=\"color:var(--text-dim);font-weight:400\">—</span>'}</div></div>`;
-  const cachedSummary = _rationaleSummaryCache[l.id];
-  const cachedPreSummary = _preDDSummaryCache[l.id];
   return `
   ${renderLifecycleStepper(l)}
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px 18px;margin-bottom:18px">
@@ -2069,33 +2160,9 @@ function _renderLeadDetailBody(l){
     <div style="white-space:pre-wrap;font-size:13px">${esc(l.remarks)}</div>
   </div>` : '')}
 
-  <div style="margin-bottom:16px">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-      <div style="font-weight:700">📊 Rating Rationale Summary</div>
-      ${ratDoc ? `<button class="btn btn-ghost btn-sm" onclick="summarizeRationaleNow('${esc(l.id)}')">${cachedSummary?'Re-summarize':'Generate summary'}</button>` : ''}
-    </div>
-    ${ratDoc ? `<div style="font-size:11px;color:var(--text-dim);margin-bottom:6px">Source: <a href="#" onclick="event.preventDefault();downloadDocument('${esc(ratDoc.id)}')" style="color:var(--accent,#4ea1ff)">${esc(ratDoc.name)}</a></div>` : '<div style="font-size:12px;color:var(--text-dim)">No rating rationale uploaded. Upload via Edit Lead.</div>'}
-    <div id="leadDetailRatSummary" style="background:rgba(255,255,255,.03);border:1px solid var(--border);border-radius:8px;padding:12px;font-size:13px;line-height:1.55">${cachedSummary ? esc(cachedSummary).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>') : (ratDoc ? '<span style="color:var(--text-dim)">Click "Generate summary" to extract key strengths, weaknesses and rating sensitivities from the rationale.</span>' : '')}</div>
-  </div>
+  ${_leadMeetingsHtml(l)}
 
-  <div style="margin-bottom:16px">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-      <div style="font-weight:700">🧾 Pre-DD Note Summary</div>
-      ${preDoc ? `<button class="btn btn-ghost btn-sm" onclick="summarizePreDDNow('${esc(l.id)}')">${cachedPreSummary?'Re-summarize':'Generate summary'}</button>` : ''}
-    </div>
-    ${preDoc ? `<div style="font-size:11px;color:var(--text-dim);margin-bottom:6px">Source: <a href="#" onclick="event.preventDefault();downloadDocument('${esc(preDoc.id)}')" style="color:var(--accent,#4ea1ff)">${esc(preDoc.name)}</a></div>` : '<div style="font-size:12px;color:var(--text-dim)">No Pre-DD note uploaded. Upload via Edit Lead.</div>'}
-    <div id="leadDetailPreDDSummary" style="background:rgba(255,255,255,.03);border:1px solid var(--border);border-radius:8px;padding:12px;font-size:13px;line-height:1.55">${cachedPreSummary ? esc(cachedPreSummary).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>') : (preDoc ? '<span style="color:var(--text-dim)">Click "Generate summary" to extract deal thesis, risks and recommendation from the Pre-DD note.</span>' : '')}</div>
-  </div>
-
-  <div style="margin-bottom:16px">
-    <div style="font-weight:700;margin-bottom:8px">📁 Company Documents <span style="font-weight:400;color:var(--text-dim);font-size:12px">(${docs.length})</span></div>
-    ${docs.length ? `<div style="border:1px solid var(--border);border-radius:8px;overflow:hidden">
-      ${docs.map(d=>`<div style="display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--border);font-size:13px">
-        <div style="flex:1"><b>${esc(d.name)}</b> <span style="color:var(--text-dim);font-size:11px">· ${kindLabel(d.kind)} · ${fmtBytes(d.size)}</span></div>
-        <button class="btn btn-ghost btn-sm" onclick="downloadDocument('${esc(d.id)}')">⇩</button>
-      </div>`).join('')}
-    </div>` : '<div style="font-size:12px;color:var(--text-dim)">No documents linked to this company yet.</div>'}
-  </div>
+  ${_leadDocsHtml(l, docs)}
 
   <div>
     <div style="font-weight:700;margin-bottom:8px">📝 Internal Notes <span style="font-weight:400;color:var(--text-dim);font-size:12px">(${notesLog.length} entries)</span></div>
@@ -2114,61 +2181,6 @@ function openLeadDetail(id){
   document.getElementById('leadDetailEditBtn').onclick = ()=>{ closeModal('leadDetailModal'); editLead(id); };
   document.getElementById('leadDetailModal').classList.add('open');
 }
-async function summarizeRationaleNow(id){
-  const l = state.leads.find(x=>x.id===id); if(!l) return;
-  const doc = l.ratingRationaleDocId ? (state.documents||[]).find(d=>d.id===l.ratingRationaleDocId) : null;
-  if(!doc){ toast('No rationale document attached'); return; }
-  const out = document.getElementById('leadDetailRatSummary');
-  if(out) out.innerHTML = '<span style="color:var(--text-dim)">⏳ Reading document and summarizing…</span>';
-  try{
-    const blob = await _docBlob(doc);
-    const file = new File([blob], doc.name, { type: doc.type || blob.type });
-    const text = await _extractTextFromFile(file);
-    if(!text || text.trim().length<20){ if(out) out.textContent='⚠️ Could not read text from document.'; return; }
-    const r = await fetch(`${SUPABASE_URL}/functions/v1/summarize-rationale`, {
-      method:'POST',
-      headers:{ 'Content-Type':'application/json', 'Authorization':`Bearer ${SUPABASE_ANON_KEY}` },
-      body: JSON.stringify({ text, fileName: doc.name, company: l.company }),
-    });
-    if(!r.ok){ const e = await r.json().catch(()=>({})); if(out) out.textContent = '⚠️ '+(e.error||'Summary failed'); return; }
-    const data = await r.json();
-    const summary = (data.summary||'').trim();
-    if(!summary){ if(out) out.textContent = '⚠️ Empty summary returned.'; return; }
-    _rationaleSummaryCache[id] = summary;
-    if(out) out.innerHTML = esc(summary).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>');
-    const btn = document.querySelector(`#leadDetailBody button[onclick*="summarizeRationaleNow"]`);
-    if(btn) btn.textContent='Re-summarize';
-    toast('Rationale summarized');
-  }catch(err){ console.error(err); if(out) out.textContent='⚠️ Error: '+err.message; }
-}
-async function summarizePreDDNow(id){
-  const l = state.leads.find(x=>x.id===id); if(!l) return;
-  const doc = l.preDDDocId ? (state.documents||[]).find(d=>d.id===l.preDDDocId) : null;
-  if(!doc){ toast('No Pre-DD note attached'); return; }
-  const out = document.getElementById('leadDetailPreDDSummary');
-  if(out) out.innerHTML = '<span style="color:var(--text-dim)">⏳ Reading document and summarizing…</span>';
-  try{
-    const blob = await _docBlob(doc);
-    const file = new File([blob], doc.name, { type: doc.type || blob.type });
-    const text = await _extractTextFromFile(file);
-    if(!text || text.trim().length<20){ if(out) out.textContent='⚠️ Could not read text from document.'; return; }
-    const r = await fetch(`${SUPABASE_URL}/functions/v1/summarize-rationale`, {
-      method:'POST',
-      headers:{ 'Content-Type':'application/json', 'Authorization':`Bearer ${SUPABASE_ANON_KEY}` },
-      body: JSON.stringify({ text, fileName: doc.name, company: l.company, kind:'pre-dd' }),
-    });
-    if(!r.ok){ const e = await r.json().catch(()=>({})); if(out) out.textContent = '⚠️ '+(e.error||'Summary failed'); return; }
-    const data = await r.json();
-    const summary = (data.summary||'').trim();
-    if(!summary){ if(out) out.textContent = '⚠️ Empty summary returned.'; return; }
-    _preDDSummaryCache[id] = summary;
-    if(out) out.innerHTML = esc(summary).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>');
-    const btn = document.querySelector(`#leadDetailBody button[onclick*="summarizePreDDNow"]`);
-    if(btn) btn.textContent='Re-summarize';
-    toast('Pre-DD note summarized');
-  }catch(err){ console.error(err); if(out) out.textContent='⚠️ Error: '+err.message; }
-}
-
 // A stored stage the form does not list (the legacy plain "Rejected") is offered as it is, so the lead can be
 // saved without being re-staged (PT-15). Mapping legacy stages onto current ones is a business decision (BR-3).
 function _setStageOptions(sel, stored){
@@ -2306,7 +2318,6 @@ async function saveLead(e){
       await saveDocument(preFile, 'pre-dd-note', { linkedLeadId: obj.id, linkedCompany: obj.company||'', note:'Pre-DD Note' });
       const justSaved = (state.documents||[]).find(d=>d.linkedLeadId===obj.id && d.kind==='pre-dd-note');
       if(justSaved) obj.preDDDocId = justSaved.id;
-      delete _preDDSummaryCache[obj.id];
     }catch(err){ console.error(err); toast('Could not attach Pre-DD note'); }
   } else if(prev && prev.preDDDocId){
     obj.preDDDocId = prev.preDDDocId;
