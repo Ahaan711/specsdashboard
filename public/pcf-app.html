@@ -746,10 +746,6 @@
       <datalist id="referrerNamesList"></datalist>
       <div class="form-row"><label>Referrer Contact (phone / email)</label><input name="referredContact" id="leadReferredContact" placeholder="+91… or name@firm.com"></div>
       <div class="form-row"><label>Credit Rating</label><input name="creditRating" placeholder="e.g. AA-, BBB+, Unrated"></div>
-      <div class="form-row"><label>Rating Rationale (PDF/Doc) <span style="font-weight:400;color:var(--muted);font-size:11px">— rating auto-extracted on upload</span></label>
-        <input type="file" id="leadRatingRationaleFile" accept=".pdf,.docx,.txt" style="font-size:12px" onchange="autoExtractRating(this)">
-        <div id="leadRatingRationaleHint" style="font-size:11px;color:var(--text-dim);margin-top:4px"></div>
-      </div>
       <div class="form-row"><label>Status *</label><select name="stage" required onchange="toggleLostFields(this.value)">
         <option>Active</option><option>Passive</option>
         <option>Rejected – Stage 1</option><option>Rejected – Stage 2</option><option>Rejected – Stage 3</option>
@@ -761,11 +757,6 @@
         <label>Internal Notes <span style="font-weight:400;color:var(--muted);font-size:11px">(timestamped log — each save appends a new entry)</span></label>
         <textarea name="notes" id="leadNotesInput" placeholder="Add a new note — will be timestamped on save"></textarea>
         <div id="leadNotesHistory" style="margin-top:8px;max-height:180px;overflow-y:auto;font-size:12px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:6px;padding:8px;display:none"></div>
-      </div>
-      <div class="form-row full">
-        <label>Pre-DD Note (PDF/Doc) <span style="font-weight:400;color:var(--muted);font-size:11px">— uploaded note will be auto-summarized in the lead detail view</span></label>
-        <input type="file" id="leadPreDDFile" accept=".pdf,.docx,.txt" style="font-size:12px">
-        <div id="leadPreDDHint" style="font-size:11px;color:var(--text-dim);margin-top:4px"></div>
       </div>
     </div>
     <input type="hidden" name="id">
@@ -1956,7 +1947,7 @@ function renderLifecycleStepper(l){
     const stageEntry = hist.slice().reverse().find(h=>_lcKey(h.stage)===s.key);
     const stageTs = stageEntry ? new Date(stageEntry.ts) : null;
     const stageTsStr = stageTs && !isNaN(stageTs) ? stageTs.toLocaleDateString(undefined,{month:'short',day:'numeric'}) : '';
-    return `<div class="lc-step ${cls}" title="${esc(s.desc)}">
+    return `<div class="lc-step ${cls}" title="${esc(s.desc)} — click to set this stage" style="cursor:pointer" onclick="pickLifecycleStage('${esc(l.id)}',${i})">
       <div class="lc-dot">${cls==='done'?'✓':(cls==='blocked'?'!':(i+1))}</div>
       <div class="lc-label">${esc(s.label)}</div>
       <div class="lc-meta">${stageTsStr||'&nbsp;'}</div>
@@ -1976,7 +1967,6 @@ function renderLifecycleStepper(l){
       <div class="lc-actions">
         ${canRevert?`<button class="btn btn-ghost btn-sm" onclick="advanceLifecycle('${esc(l.id)}',-1)">← Back</button>`:''}
         ${canAdvance?`<button class="btn btn-primary btn-sm" onclick="advanceLifecycle('${esc(l.id)}',1)">Advance to ${esc(nextLabel)} →</button>`:''}
-        <button class="btn btn-ghost btn-sm" onclick="setLifecycleStage('${esc(l.id)}')">Set stage…</button>
       </div>
     </div>
     <div class="lc-steps">${steps}</div>
@@ -2018,21 +2008,16 @@ function advanceLifecycle(id, dir){
   _statusFollowLifecycle(l, newKey);
   touch(l); save(); document.getElementById('leadDetailBody').innerHTML = _renderLeadDetailBody(l); renderLeads(); toast('Lifecycle updated');
 }
-function setLifecycleStage(id){
+// Click a step in the stepper to move the lead straight to that stage.
+function pickLifecycleStage(id, idx){
   const l = state.leads.find(x=>x.id===id); if(!l) return;
-  const opts = LIFECYCLE_STAGES.map((s,i)=>`${i+1}. ${s.key}`).join('\n');
-  const cur = _lifecycleIndexFor(l);
-  const ans = window.prompt(`Set lifecycle stage:\n${opts}\n\nEnter number (current: ${cur+1}):`, String(cur+1));
-  if(!ans) return;
-  const n = parseInt(ans,10); if(isNaN(n) || n<1 || n>LIFECYCLE_STAGES.length) return;
-  const newKey = LIFECYCLE_STAGES[n-1].key;
-  if(newKey===_lcKey(l.lifecycleStage)) return;
-  const note = window.prompt('Note for this change (optional):','') || '';
+  if(idx<0 || idx>=LIFECYCLE_STAGES.length || idx===_lifecycleIndexFor(l)) return;
+  const newKey = LIFECYCLE_STAGES[idx].key;
   _ensureLifecycleHistory(l);
   l.lifecycleStage = newKey;
-  l.lifecycleHistory.push({ stage:newKey, ts:new Date().toISOString(), note:note.trim() });
+  l.lifecycleHistory.push({ stage:newKey, ts:new Date().toISOString(), note:'' });
   _statusFollowLifecycle(l, newKey);
-  touch(l); save(); document.getElementById('leadDetailBody').innerHTML = _renderLeadDetailBody(l); renderLeads(); toast('Lifecycle stage set');
+  touch(l); save(); document.getElementById('leadDetailBody').innerHTML = _renderLeadDetailBody(l); renderLeads(); toast('Stage set to '+newKey);
 }
 
 /* ---- Meetings and documents on a lead (meetings live on the lead record, so they sync like notes; files go to Storage) ---- */
@@ -2215,10 +2200,6 @@ function openLeadModal(){
   document.getElementById('dealTypeOtherRow').style.display='none';
   toggleLostFields('');
   renderNotesHistory([]);
-  const ratHint = document.getElementById('leadRatingRationaleHint'); if(ratHint) ratHint.textContent='';
-  const ratFile = document.getElementById('leadRatingRationaleFile'); if(ratFile) ratFile.value='';
-  const preHint = document.getElementById('leadPreDDHint'); if(preHint) preHint.textContent='';
-  const preFile = document.getElementById('leadPreDDFile'); if(preFile) preFile.value='';
   refreshReferrerDatalist();
   const sel = document.getElementById('leadSectorSelect');
   if(sel){ sel.dataset.userTouched=''; sel.addEventListener('change', ()=>{ sel.dataset.userTouched='1'; }, { once:true }); }
@@ -2243,23 +2224,6 @@ function editLead(id){
   // Notes: input is for new entry only; show history below
   if(f.elements.notes) f.elements.notes.value = '';
   renderNotesHistory(l.notesLog || (l.notes ? [{ts:l.notesLogMigratedAt||new Date(0).toISOString(), text:l.notes}] : []));
-  // Rating rationale hint
-  const ratHint = document.getElementById('leadRatingRationaleHint');
-  const ratFile = document.getElementById('leadRatingRationaleFile'); if(ratFile) ratFile.value='';
-  if(ratHint){
-    if(l.ratingRationaleDocId){
-      const d = (state.documents||[]).find(x=>x.id===l.ratingRationaleDocId);
-      ratHint.innerHTML = d ? `📎 Current: <b>${esc(d.name)}</b> — upload to replace` : 'Previously uploaded file no longer available — upload to replace';
-    } else ratHint.textContent='No file uploaded yet';
-  }
-  const preHint = document.getElementById('leadPreDDHint');
-  const preFile = document.getElementById('leadPreDDFile'); if(preFile) preFile.value='';
-  if(preHint){
-    if(l.preDDDocId){
-      const d = (state.documents||[]).find(x=>x.id===l.preDDDocId);
-      preHint.innerHTML = d ? `📎 Current: <b>${esc(d.name)}</b> — upload to replace` : 'Previously uploaded file no longer available — upload to replace';
-    } else preHint.textContent='No Pre-DD note uploaded yet';
-  }
   if(sectorVal==='Other'){ document.getElementById('sectorOtherRow').style.display=''; document.getElementById('sectorOther').value = l.sector==='Other'?'':(l.sector??''); }
   else document.getElementById('sectorOtherRow').style.display='none';
   if(dtVal==='Others'){ document.getElementById('dealTypeOtherRow').style.display=''; document.getElementById('dealTypeOther').value = l.dealType==='Others'?'':(l.dealType??''); }
@@ -2302,31 +2266,7 @@ async function saveLead(e){
     baseLog.push({ts:new Date().toISOString(), text:newNoteText});
   }
   obj.notesLog = baseLog;
-  // Handle rating rationale upload
-  const ratFileEl = document.getElementById('leadRatingRationaleFile');
-  const ratFile = ratFileEl && ratFileEl.files && ratFileEl.files[0];
   if(!obj.id) obj.id = uid();
-  if(ratFile){
-    try{
-      await saveDocument(ratFile, 'rating-rationale', { linkedLeadId: obj.id, linkedCompany: obj.company||'', note:`Rating Rationale${obj.creditRating?` (${obj.creditRating})`:''}` });
-      const justSaved = (state.documents||[]).find(d=>d.linkedLeadId===obj.id && d.kind==='rating-rationale');
-      if(justSaved) obj.ratingRationaleDocId = justSaved.id;
-    }catch(err){ console.error(err); toast('Could not attach rating rationale'); }
-  } else if(prev && prev.ratingRationaleDocId){
-    obj.ratingRationaleDocId = prev.ratingRationaleDocId;
-  }
-  // Handle Pre-DD note upload
-  const preFileEl = document.getElementById('leadPreDDFile');
-  const preFile = preFileEl && preFileEl.files && preFileEl.files[0];
-  if(preFile){
-    try{
-      await saveDocument(preFile, 'pre-dd-note', { linkedLeadId: obj.id, linkedCompany: obj.company||'', note:'Pre-DD Note' });
-      const justSaved = (state.documents||[]).find(d=>d.linkedLeadId===obj.id && d.kind==='pre-dd-note');
-      if(justSaved) obj.preDDDocId = justSaved.id;
-    }catch(err){ console.error(err); toast('Could not attach Pre-DD note'); }
-  } else if(prev && prev.preDDDocId){
-    obj.preDDDocId = prev.preDDDocId;
-  }
   // Stamp rejection metadata when stage transitions into / out of Rejected
   const wasRejected = prev && (prev.stage||'').startsWith('Rejected');
   if(isRejected){
@@ -2377,44 +2317,6 @@ async function _extractTextFromFile(file){
   return '';
 }
 
-async function autoExtractRating(inputEl){
-  const file = inputEl && inputEl.files && inputEl.files[0];
-  if(!file) return;
-  const hint = document.getElementById('leadRatingRationaleHint');
-  const ratingInput = document.querySelector('#leadForm input[name="creditRating"]');
-  if(hint) hint.innerHTML = '⏳ Reading document and extracting rating…';
-  try{
-    const text = await _extractTextFromFile(file);
-    if(!text || text.trim().length < 20){
-      if(hint) hint.innerHTML = '⚠️ Could not read text from this file — please enter rating manually';
-      return;
-    }
-    const r = await fetch(`${SUPABASE_URL}/functions/v1/extract-credit-rating`, {
-      method:'POST',
-      headers:{ 'Content-Type':'application/json', 'Authorization':`Bearer ${SUPABASE_ANON_KEY}` },
-      body: JSON.stringify({ text, fileName: file.name }),
-    });
-    if(!r.ok){
-      const err = await r.json().catch(()=>({}));
-      if(hint) hint.innerHTML = `⚠️ ${esc(err.error||'Extraction failed')} — enter rating manually`;
-      return;
-    }
-    const data = await r.json();
-    if(data.rating && ratingInput){
-      const existing = (ratingInput.value||'').trim();
-      if(!existing || window.confirm(`Replace "${existing}" with extracted rating "${data.rating}"?`)){
-        ratingInput.value = data.rating;
-      }
-      if(hint) hint.innerHTML = `✅ Extracted: <b>${esc(data.rating)}</b>${data.agency?` (${esc(data.agency)})`:''} — confidence: ${esc(data.confidence||'low')}`;
-      toast('Credit rating auto-filled');
-    } else {
-      if(hint) hint.innerHTML = '⚠️ No rating found in document — please enter manually';
-    }
-  }catch(err){
-    console.error('autoExtractRating', err);
-    if(hint) hint.innerHTML = '⚠️ Error reading file — please enter rating manually';
-  }
-}
 function editRemarks(id){
   const l = state.leads.find(x=>x.id===id); if(!l) return;
   const r = window.prompt(`Remarks for ${l.company} (status: ${l.stage}):`, l.remarks||'');
