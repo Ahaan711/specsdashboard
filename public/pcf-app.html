@@ -398,7 +398,7 @@
           <th class="sortable" data-sort="primaryPerson" onclick="sortLeadsBy('primaryPerson')">Primary</th><th class="sortable" data-sort="referredBy" onclick="sortLeadsBy('referredBy')">Referred By</th>
           <th class="num sortable" data-sort="size" onclick="sortLeadsBy('size')">Size (₹Cr)</th>
           <th class="sortable" data-sort="creditRating" onclick="sortLeadsBy('creditRating')">Rating</th>
-          <th class="sortable" data-sort="stage" onclick="sortLeadsBy('stage')">Status</th><th class="sortable" data-sort="remarks" onclick="sortLeadsBy('remarks')">Remarks</th><th class="num sortable" data-sort="meetingCount" onclick="sortLeadsBy('meetingCount')">Meetings</th><th>Actions</th>
+          <th class="sortable" data-sort="stage" onclick="sortLeadsBy('stage')">Status</th><th class="sortable" data-sort="lifecycle" onclick="sortLeadsBy('lifecycle')">Stage</th><th class="sortable" data-sort="remarks" onclick="sortLeadsBy('remarks')">Remarks</th><th class="num sortable" data-sort="meetingCount" onclick="sortLeadsBy('meetingCount')">Meetings</th><th>Actions</th>
         </tr></thead>
         <tbody id="leadsTbody"></tbody>
       </table>
@@ -1633,6 +1633,7 @@ function _sortedLeads(ls){
   if(key==='sr') return ls;
   const stageOrder = ['Active','Passive','Rejected – Stage 1','Rejected – Stage 2','Rejected – Stage 3',UNSTAGED_REJECTED,'Lost','Closed'];
   const val = (l)=>{
+    if(key==='lifecycle') return _lifecycleIndexFor(l);
     if(key==='meetingCount') return Array.isArray(l.meetings) ? l.meetings.length : 0;
     if(key==='size') return (l.size===''||l.size==null||isNaN(+l.size)) ? null : +l.size;
     if(key==='stage'){ const i = stageOrder.indexOf(l.stage); return i<0 ? null : i; }
@@ -1717,7 +1718,7 @@ function renderLeads(){
     ...((state.leads||[]).some(l=>l.stage===UNSTAGED_REJECTED) ? [UNSTAGED_REJECTED] : []), 'Lost','Closed'];
   if(leadView==='table'){
     const tb = document.getElementById('leadsTbody');
-    if(!ls.length){tb.innerHTML='<tr><td colspan="13" class="empty">No leads. Click "+ Add Lead" to get started.</td></tr>'}
+    if(!ls.length){tb.innerHTML='<tr><td colspan="14" class="empty">No leads. Click "+ Add Lead" to get started.</td></tr>'}
     else tb.innerHTML = ls.map((l,i)=>{
       const refLine = l.referredBy ? `<b>${esc(l.referredBy)}</b>${l.referredContact?`<div style="font-size:11px;color:var(--text-dim)">${esc(l.referredContact)}</div>`:''}` : '—';
       const remarksTxt = (l.remarks||'').trim();
@@ -1735,6 +1736,7 @@ function renderLeads(){
         <td class="num">${fmt(l.size)}</td>
         <td>${esc(l.creditRating||'—')}</td>
         <td><span class="${stageClass(l.stage)}" style="cursor:pointer" onclick="quickChangeStage('${esc(l.id)}')" title="Click to change status">${esc(stageLabel(l.stage))}</span>${lostLine}</td>
+        <td style="white-space:nowrap;cursor:pointer" title="Open lead" onclick="openLeadDetail('${esc(l.id)}')">${esc(LIFECYCLE_STAGES[_lifecycleIndexFor(l)].label)}</td>
         <td title="${esc(remarksTxt)}" style="max-width:240px;cursor:pointer" onclick="editRemarks('${esc(l.id)}')">${remarksShort}</td>
         <td class="num" style="cursor:pointer" title="Open lead to see meetings" onclick="openLeadDetail('${esc(l.id)}')">${Array.isArray(l.meetings)&&l.meetings.length ? l.meetings.length : '<span style="color:var(--text-dim)">—</span>'}</td>
         <td class="actions">
@@ -1904,24 +1906,25 @@ function renderNotesHistory(notesLog){
 
 // ============= DEAL LIFECYCLE =============
 const LIFECYCLE_STAGES = [
-  { key:'Sourced',         label:'Sourced',          desc:'Lead identified' },
-  { key:'Initial Review',  label:'Initial Review',   desc:'Screening & first call' },
-  { key:'Term Sheet',      label:'Term Sheet',       desc:'Indicative terms shared' },
-  { key:'Due Diligence',   label:'Due Diligence',    desc:'Financial & legal DD' },
-  { key:'Credit Approval', label:'Credit Approval',  desc:'IC / credit committee' },
-  { key:'Documentation',   label:'Documentation',    desc:'Definitive docs & CPs' },
-  { key:'Disbursed',       label:'Disbursed',        desc:'Funds released' },
+  { key:'Sourced',           label:'Sourced',           desc:'Lead identified' },
+  { key:'Meeting',           label:'Meeting',           desc:'Screening & first meeting' },
+  { key:'Data Request & DD', label:'Data Request & DD', desc:'Data request, financial & legal due diligence' },
+  { key:'Term Sheet',        label:'Term Sheet',        desc:'Terms shared and agreed' },
+  { key:'Closed',            label:'Closed',            desc:'Deal closed' },
 ];
+// Stages stored before the lifecycle was simplified. Stored data is left as it is; these are read as their new equivalent.
+const LIFECYCLE_LEGACY = { 'Initial Review':'Meeting', 'Due Diligence':'Data Request & DD', 'Credit Approval':'Term Sheet', 'Documentation':'Term Sheet', 'Disbursed':'Closed' };
+function _lcKey(k){ return LIFECYCLE_LEGACY[k] || k; }
 function _lifecycleIndexFor(l){
   // explicit lifecycle takes priority
   if(l.lifecycleStage){
-    const i = LIFECYCLE_STAGES.findIndex(s=>s.key===l.lifecycleStage);
+    const i = LIFECYCLE_STAGES.findIndex(s=>s.key===_lcKey(l.lifecycleStage));
     if(i>=0) return i;
   }
   // map pipeline status → lifecycle index when not explicitly set
   const s = l.stage||'';
-  if(s==='Closed') return LIFECYCLE_STAGES.length-1; // Disbursed
-  if(s==='Active') return 1; // Initial Review
+  if(s==='Closed') return LIFECYCLE_STAGES.length-1; // Closed
+  if(s==='Active') return 1; // Meeting
   if(s==='Passive') return 0; // Sourced
   return 0;
 }
@@ -1950,7 +1953,7 @@ function renderLifecycleStepper(l){
     if(isBlocked && i===curIdx) cls='blocked';
     else if(i<curIdx) cls='done';
     else if(i===curIdx) cls='current';
-    const stageEntry = hist.slice().reverse().find(h=>h.stage===s.key);
+    const stageEntry = hist.slice().reverse().find(h=>_lcKey(h.stage)===s.key);
     const stageTs = stageEntry ? new Date(stageEntry.ts) : null;
     const stageTsStr = stageTs && !isNaN(stageTs) ? stageTs.toLocaleDateString(undefined,{month:'short',day:'numeric'}) : '';
     return `<div class="lc-step ${cls}" title="${esc(s.desc)}">
@@ -1981,24 +1984,24 @@ function renderLifecycleStepper(l){
       <div style="font-weight:600;color:var(--text);margin-bottom:4px">Stage history</div>
       ${hist.slice().reverse().map(h=>{
         const d = new Date(h.ts); const ts = isNaN(d)?h.ts:d.toLocaleString();
-        return `<div class="row"><span style="min-width:140px"><b>${esc(h.stage)}</b></span><span style="color:var(--text-dim);min-width:160px">${esc(ts)}</span><span>${esc(h.note||'')}</span></div>`;
+        return `<div class="row"><span style="min-width:140px"><b>${esc(_lcKey(h.stage))}</b></span><span style="color:var(--text-dim);min-width:160px">${esc(ts)}</span><span>${esc(h.note||'')}</span></div>`;
       }).join('')}
     </div>` : ''}
   </div>`;
 }
-// PT-22: status and lifecycle stage are two views of one fact at the Closed/Disbursed boundary; keep them in step.
-// Closing via status moves an explicit lifecycle stage to Disbursed; moving the lifecycle back off Disbursed reopens a Closed status.
+// PT-22: status and lifecycle stage are two views of one fact at the Closed boundary; keep them in step.
+// Closing via status moves an explicit lifecycle stage to Closed; moving the lifecycle back off Closed reopens a Closed status.
 function _lifecycleFollowStatus(l, note){
-  if(l.stage!=='Closed' || !l.lifecycleStage || l.lifecycleStage==='Disbursed') return;
+  if(l.stage!=='Closed' || !l.lifecycleStage || _lcKey(l.lifecycleStage)==='Closed') return;
   _ensureLifecycleHistory(l);
-  l.lifecycleStage = 'Disbursed';
-  l.lifecycleHistory.push({ stage:'Disbursed', ts:new Date().toISOString(), note });
+  l.lifecycleStage = 'Closed';
+  l.lifecycleHistory.push({ stage:'Closed', ts:new Date().toISOString(), note });
 }
-// Client decision Q7 (3 Nov 2026): a Closed lead taken back from Disbursed becomes Passive if it goes back to Sourced, and
+// Client decision Q7 (3 Nov 2026): a Closed lead taken back from Closed becomes Passive if it goes back to Sourced, and
 // Active if it goes back to any later stage. Changing the status by hand (status control, edit form) from Closed to
 // Active or Passive does not move the lifecycle stage; only the lifecycle controls call this.
 function _statusFollowLifecycle(l, newKey){
-  if(newKey==='Disbursed') l.stage = 'Closed';
+  if(newKey==='Closed') l.stage = 'Closed';
   else if(l.stage==='Closed') l.stage = newKey==='Sourced' ? 'Passive' : 'Active';
 }
 function advanceLifecycle(id, dir){
@@ -2023,7 +2026,7 @@ function setLifecycleStage(id){
   if(!ans) return;
   const n = parseInt(ans,10); if(isNaN(n) || n<1 || n>LIFECYCLE_STAGES.length) return;
   const newKey = LIFECYCLE_STAGES[n-1].key;
-  if(newKey===l.lifecycleStage) return;
+  if(newKey===_lcKey(l.lifecycleStage)) return;
   const note = window.prompt('Note for this change (optional):','') || '';
   _ensureLifecycleHistory(l);
   l.lifecycleStage = newKey;
